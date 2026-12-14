@@ -12,6 +12,7 @@ func nativeMatrixRendererTests() {
     customLiveOutputTests()
     introDirtyRowTests()
     traceFrameRateTests()
+    traceCompletedRowBlinkTests()
     ok(
         NativeMatrixRenderer().seedOffset == 0,
         "NativeMatrixRenderer: seedOffset defaults to 0")
@@ -453,6 +454,69 @@ private func traceFrameRateTests() {
     ok(
         frames[0] == frames[1],
         "Trace scrolling: equal elapsed time produces the same grid at 25 and 60 FPS")
+}
+
+/// Checks that the completed trace row blinks before requesting the synchronized handoff.
+private func traceCompletedRowBlinkTests() {
+    let renderer = NativeMatrixRenderer()
+    var configuration = NativeMatrixRenderer.Configuration()
+    configuration.neoMessageSceneEnabled = false
+    configuration.frameRate = 60
+    renderer.updateConfiguration(configuration)
+    let margin = NativeMatrixRenderer.contentMargin
+    let columns = 40 + margin * 2
+    renderer.resize(to: TerminalSize(columns: columns, rows: 12))
+    renderer.overrideSceneStartTime = Date.timeIntervalSinceReferenceDate
+    renderer.overrideSceneContentStartTime = 1000
+    renderer.start()
+    defer { renderer.stop() }
+
+    func traceRow() -> [NativeMatrixRenderer.RenderCell] {
+        (margin..<(columns - margin)).map { renderer[margin, $0] }
+    }
+
+    var completedRow = traceRow()
+    for _ in 0..<300 {
+        renderer.shiftTimeline(by: -0.1)
+        renderer.advance()
+        completedRow = traceRow()
+        if completedRow.allSatisfy({ $0.hasForeground && $0.scalar.properties.numericType != nil })
+        {
+            break
+        }
+    }
+    ok(
+        completedRow.allSatisfy { $0.hasForeground && $0.scalar.properties.numericType != nil }
+            && !renderer.consumeNumberSceneDone(),
+        "Trace blink: a fully visible digit row does not request the handoff yet")
+
+    var elapsed = 0.0
+    var wasVisible = true
+    for (time, visible) in [
+        (0.17, true), (0.23, false), (0.37, false), (0.43, true),
+        (0.57, true), (0.63, false), (0.77, false), (0.83, true),
+        (0.97, true), (1.03, false), (1.17, false),
+    ] {
+        renderer.clearDirtyRows()
+        renderer.shiftTimeline(by: elapsed - time)
+        renderer.advance()
+        let row = traceRow()
+        let hidden = !renderer.hasVisibleContent && !row.contains(where: \.isRenderable)
+        ok(
+            (visible ? row == completedRow : hidden)
+                && renderer.isRowDirty(margin) == (visible != wasVisible)
+                && !renderer.consumeNumberSceneDone(),
+            "Trace blink: row is \(visible ? "visible" : "hidden") at \(time)s before the handoff")
+        elapsed = time
+        wasVisible = visible
+    }
+
+    renderer.shiftTimeline(by: -0.06)
+    renderer.advance()
+    ok(renderer.consumeNumberSceneDone(), "Trace blink: requests the handoff after 1.2 seconds")
+    renderer.shiftTimeline(by: -0.05)
+    renderer.advance()
+    ok(!renderer.consumeNumberSceneDone(), "Trace blink: requests the handoff only once")
 }
 
 /// Exercises command side effects through renderer setup, playback, and teardown.

@@ -298,6 +298,8 @@ final class NativeMatrixRenderer {
     private static let numberIntroTypingInterval: TimeInterval = 1.0 / 40.0
     private static let numberIntroBlackoutInterval: TimeInterval = 1.0
     private static let numberIntroBlackoutRounds = 10
+    private static let numberIntroRowBlinkInterval: TimeInterval = 0.2
+    private static let numberIntroRowBlinkCount = 3
     private static let numberIntroMargin = 2
     private static let maxBufferedSimulationSteps = 2.0
     private static let maxSimulationStepsPerTick = 2
@@ -490,8 +492,10 @@ final class NativeMatrixRenderer {
     private var neoSceneDoneRequested = false
     private var cmdSceneDoneRequested = false
     private var numberSceneDoneRequested = false
-    private enum NumberIntroPhase {
+    private enum NumberIntroPhase: Equatable {
         case cursorBlink, typingFirstLine, pauseAfterFirst, secondLine, pauseAfterSecond, rain
+        case blinkCompletedRow(start: TimeInterval)
+        case done
     }
 
     private struct NumberIntroSchedule {
@@ -957,6 +961,8 @@ final class NativeMatrixRenderer {
             case .secondLine: commitSecondLine()
             case .pauseAfterSecond: stepPauseAfterSecond(sceneTime: sceneTime)
             case .rain: stepNumberRain(sceneTime: sceneTime)
+            case .blinkCompletedRow(let start): stepCompletedRowBlink(elapsed: sceneTime - start)
+            case .done: return
             }
             if numberIntroPhase == previousPhase { break }
         }
@@ -1024,17 +1030,17 @@ final class NativeMatrixRenderer {
     }
 
     private func stepNumberRain(sceneTime: TimeInterval) {
-        while activeScene == .numberIntro && !numberSceneDoneRequested {
+        while numberIntroBlackoutCount < numberIntroSchedule.blackoutRounds.count {
             let expectedSceneTime =
                 numberIntroSchedule.rainStart
                 + Double(numberIntroBlackoutCount) * Self.numberIntroBlackoutInterval
-            if sceneTime >= expectedSceneTime {
-                blackoutColumns()
-            } else {
-                break
-            }
+            guard sceneTime >= expectedSceneTime else { break }
+            blackoutColumns()
         }
-        guard activeScene == .numberIntro && !numberSceneDoneRequested else { return }
+        if numberIntroBlackoutCount == numberIntroSchedule.blackoutRounds.count {
+            numberIntroPhase = .blinkCompletedRow(start: sceneTime)
+            return
+        }
         let expectedFrame = Int(
             max(0, sceneTime - numberIntroSchedule.rainStart) * Self.referenceFrameRate)
         // Higher host FPS must not accelerate whole-row scrolling or repeat unchanged frames.
@@ -1042,6 +1048,32 @@ final class NativeMatrixRenderer {
             scrollNumberRain()
             numberIntroRainFrame += 1
             self.now += 1
+        }
+    }
+
+    /// Blinks the completed trace row before handing off to continuous rain.
+    private func stepCompletedRowBlink(elapsed: TimeInterval) {
+        let halfPeriod = Int(elapsed / Self.numberIntroRowBlinkInterval)
+        let digitCount = numberIntroBlackedColumns.count
+        let finished = halfPeriod >= Self.numberIntroRowBlinkCount * 2 || digitCount == 0
+        let visible = !finished && halfPeriod.isMultiple(of: 2)
+        let row = Self.numberIntroMargin
+        if digitCount > 0, visible != (visibleCountByRow[row] > 0) {
+            // Change only the intensity so every visible pulse uses the original digits.
+            let level = visible ? max(levelColors.count / 2, 1) : 0
+            for column in row..<(columns - row) {
+                renderCells[row * columns + column].foregroundLevel = level
+            }
+            visibleCountByRow[row] = visible ? digitCount : 0
+            markRowDirty(row)
+        }
+
+        guard finished else { return }
+        numberIntroPhase = .done
+        if configuration.skipSyncDelay {
+            beginRainScene()
+        } else {
+            numberSceneDoneRequested = true
         }
     }
 
@@ -1139,23 +1171,20 @@ final class NativeMatrixRenderer {
                 foregroundLevel: numberRainLevel(levelCount: levelCount),
                 backgroundLevel: 0, bold: false)
         }
-        visibleCountByRow[rowStart] = colEnd - colStart
+        visibleCountByRow[rowStart] = colEnd - colStart - numberIntroBlackedColumns.count
         markRowDirty(rowStart)
     }
 
     /// Blacks out ~10 % of content columns: clears rows m+1..rowEnd, shows indicator at row m.
     private func blackoutColumns() {
-        let m = Self.numberIntroMargin
-        guard rows > m * 2 + 1, columns > m * 2 else { return }
-        guard numberIntroBlackoutCount < numberIntroSchedule.blackoutRounds.count else { return }
         let chosen = numberIntroSchedule.blackoutRounds[numberIntroBlackoutCount]
-        let colStart = m
-        let colEnd = columns - m
+        numberIntroBlackoutCount += 1
+        let m = Self.numberIntroMargin
+        guard rows > m * 2 + 1, columns > m * 2, !chosen.isEmpty else { return }
         let rowStart = m + 1
         let rowEnd = rows - m
-        if !chosen.isEmpty {
-            for row in m..<rowEnd { markRowDirty(row) }
-        }
+        for row in m..<rowEnd { markRowDirty(row) }
+        for row in rowStart..<rowEnd { visibleCountByRow[row] -= chosen.count }
         for col in chosen {
             for row in rowStart..<rowEnd { renderCells[row * columns + col] = Self.blankRenderCell }
             renderCells[m * columns + col] = RenderCell(
@@ -1164,18 +1193,7 @@ final class NativeMatrixRenderer {
                 backgroundLevel: 0, bold: false)
             numberIntroBlackedColumns.insert(col)
         }
-        visibleCountByRow[m] =
-            (colStart..<colEnd).filter { numberIntroBlackedColumns.contains($0) }.count
-        numberIntroBlackoutCount += 1
-        if numberIntroBlackoutCount >= numberIntroSchedule.blackoutRounds.count {
-            if configuration.skipSyncDelay {
-                // Preview context: self-transition immediately
-                beginRainScene()
-            } else {
-                // Engine context: signal completion and let View coordinate barrier
-                numberSceneDoneRequested = true
-            }
-        }
+        visibleCountByRow[m] = numberIntroBlackedColumns.count
     }
 
     /// Returns a random palette level with power clamped to 0.2–0.6.
