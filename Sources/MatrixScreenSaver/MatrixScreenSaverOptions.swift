@@ -1,5 +1,4 @@
 import AppKit
-import CoreText
 import ScreenSaver
 
 struct MatrixScreenSaverOptions: Equatable {
@@ -22,6 +21,7 @@ struct MatrixScreenSaverOptions: Equatable {
         static let characterWidth = "CharacterWidth"
         static let characterHeight = "CharacterHeight"
         static let rainDensity = "RainDensity"
+        static let rainFallSpeed = "RainFallSpeed"
         static let rainRunForever = "RainRunForever"
         static let rainDurationSeconds = "RainDurationSeconds"
         static let frameRate = "FrameRate"
@@ -50,8 +50,10 @@ struct MatrixScreenSaverOptions: Equatable {
     static let defaultNumberSceneEnabled = true
     static let defaultTwinkleEnabled = true
     static let defaultDiffuseEnabled = true
-    static let defaultCharacterWidth = 16
-    static let defaultCharacterHeight = 30
+    /// Character cell width on fresh preferences or after restoring defaults.
+    static let defaultCharacterWidth = 11
+    /// Character cell height on fresh preferences or after restoring defaults.
+    static let defaultCharacterHeight = 21
     static let defaultRainDensity = 1.0
     static let defaultRainRunForever = true
     static let defaultRainDurationSeconds = 300
@@ -96,23 +98,31 @@ struct MatrixScreenSaverOptions: Equatable {
     static let numberSceneDescription = "Show the trace program intro. On by default."
     static let diffuseDescription = "On by default."
     static let twinkleDescription = "On by default."
-    static let characterSizeDescription = "Character cell size in pixels. Default: 16×30."
+    /// Describes the character size slider and its default.
+    static let characterSizeDescription =
+        "Character cell size in pixels. Default: \(defaultCharacterWidth)×\(defaultCharacterHeight)."
 
     static let characterSizePairs: [(width: Int, height: Int)] = [
         (8, 15), (9, 17), (10, 19), (11, 21), (12, 23), (13, 24), (14, 26), (15, 28), (16, 30),
         (17, 32), (18, 34), (19, 36), (20, 38), (21, 40), (22, 42), (23, 44), (24, 46),
     ]
-    static let defaultCharacterSizeIndex = 8
+    /// The existing slider preset matching the default dimensions.
+    static let defaultCharacterSizeIndex = characterSizePairs.firstIndex {
+        $0.width == defaultCharacterWidth && $0.height == defaultCharacterHeight
+    }!
     static let rainDensityDescription = "Rain density multiplier. Default: 1.0."
     static let rainDurationSecondsDescription =
         "How long rain keeps starting new falling lines (1–9999 seconds) before it winds down. Default: 300 (5 minutes)."
     static let frameRateDescription = "Target frame rate in fps, 1–1000. Default: 25."
     static let errorRateDescription = "Character change rate factor. Default: 1.0."
-    static let charactersDescription = "Custom glyph set (e.g. ATGC). Empty = default."
+    /// Explains how to restore the current preset without changing settings.
+    static let charactersDescription = "Leave empty to use the selected glyph set."
     /// Help text shown under the Font picker.
-    static let rainFontsDescription = "Choose a font for the default glyph set."
-    /// Default selection: no fonts, which keeps the built-in glyphs and system font.
+    static let rainFontsDescription = "Choose a font for the Custom glyph set."
+    /// An empty font selection uses the system monospaced font for Custom.
     static let defaultRainFonts: [String] = []
+    /// Rain preset for new preferences and Restore Defaults.
+    static let defaultRainGlyphSet = RainGlyphSet.resurrections
     static let scanLinesDescription = "CRT scan line intensity (0–100%). Default: 25%."
 
     var neoMessageSceneEnabled = defaultNeoMessageSceneEnabled
@@ -133,6 +143,8 @@ struct MatrixScreenSaverOptions: Equatable {
     var characterWidth = defaultCharacterWidth
     var characterHeight = defaultCharacterHeight
     var rainDensity = defaultRainDensity
+    /// Multiplier for falling stream movement, independent of rain density.
+    var rainFallSpeed = MatrixRendererLimits.defaultRainFallSpeed
     var rainRunForever = defaultRainRunForever
     var rainDurationSeconds = defaultRainDurationSeconds
     var frameRate = defaultFrameRate
@@ -141,7 +153,7 @@ struct MatrixScreenSaverOptions: Equatable {
     /// Zero or one selected font; the array format preserves existing saved preferences.
     var rainFonts = defaultRainFonts
     /// Bundled film glyphs or the existing configurable rain repertoire.
-    var rainGlyphSet: RainGlyphSet = .default
+    var rainGlyphSet = defaultRainGlyphSet
     var scanLinesIntensity = defaultScanLinesIntensity
     var scanLinesVertical = defaultScanLinesVertical
     /// Updates images of the current Matrix scene by default unless the user turns it off.
@@ -180,6 +192,7 @@ struct MatrixScreenSaverOptions: Equatable {
             twinkleEnabled: twinkleEnabled,
             diffuseEnabled: diffuseEnabled,
             rainDensity: rainDensity,
+            rainFallSpeed: rainFallSpeed,
             rainRunForever: rainRunForever,
             rainDurationSeconds: rainDurationSeconds,
             frameRate: frameRate,
@@ -227,6 +240,7 @@ struct MatrixScreenSaverOptions: Equatable {
             characterWidth: max(characterWidth, Self.minimumCharacterWidth),
             characterHeight: max(characterHeight, Self.minimumCharacterHeight),
             rainDensity: max(rainDensity, Self.minimumRainDensity),
+            rainFallSpeed: MatrixRendererLimits.sanitizedRainFallSpeed(rainFallSpeed),
             rainRunForever: rainRunForever,
             rainDurationSeconds: min(
                 max(rainDurationSeconds, Self.minimumRainDurationSeconds),
@@ -278,13 +292,14 @@ struct MatrixScreenSaverOptions: Equatable {
             Keys.characterWidth: defaultCharacterWidth,
             Keys.characterHeight: defaultCharacterHeight,
             Keys.rainDensity: defaultRainDensity,
+            Keys.rainFallSpeed: MatrixRendererLimits.defaultRainFallSpeed,
             Keys.rainRunForever: defaultRainRunForever,
             Keys.rainDurationSeconds: defaultRainDurationSeconds,
             Keys.frameRate: defaultFrameRate,
             Keys.errorRate: defaultErrorRate,
             Keys.characters: defaultCharacters,
             Keys.rainFonts: defaultRainFonts,
-            Keys.rainGlyphSet: RainGlyphSet.default.rawValue,
+            Keys.rainGlyphSet: defaultRainGlyphSet.rawValue,
             Keys.scanLinesIntensity: defaultScanLinesIntensity,
             Keys.scanLinesVertical: defaultScanLinesVertical,
             Keys.useMatrixImageForLockScreen: true,
@@ -307,9 +322,13 @@ struct MatrixScreenSaverOptions: Equatable {
             numberSceneEnabled: defaults.bool(forKey: Keys.numberSceneEnabled),
             twinkleEnabled: defaults.bool(forKey: Keys.twinkleEnabled),
             diffuseEnabled: defaults.bool(forKey: Keys.diffuseEnabled),
-            characterWidth: defaults.integer(forKey: Keys.characterWidth),
-            characterHeight: defaults.integer(forKey: Keys.characterHeight),
+            characterWidth: defaults.object(forKey: Keys.characterWidth) == nil
+                ? defaultCharacterWidth : defaults.integer(forKey: Keys.characterWidth),
+            characterHeight: defaults.object(forKey: Keys.characterHeight) == nil
+                ? defaultCharacterHeight : defaults.integer(forKey: Keys.characterHeight),
             rainDensity: defaults.double(forKey: Keys.rainDensity),
+            rainFallSpeed: defaults.object(forKey: Keys.rainFallSpeed) as? Double
+                ?? MatrixRendererLimits.defaultRainFallSpeed,
             rainRunForever: defaults.bool(forKey: Keys.rainRunForever),
             rainDurationSeconds: defaults.integer(forKey: Keys.rainDurationSeconds),
             frameRate: defaults.double(forKey: Keys.frameRate),
@@ -317,7 +336,7 @@ struct MatrixScreenSaverOptions: Equatable {
             characters: defaults.string(forKey: Keys.characters) ?? defaultCharacters,
             rainFonts: (defaults.array(forKey: Keys.rainFonts) as? [String]) ?? defaultRainFonts,
             rainGlyphSet: RainGlyphSet(rawValue: defaults.string(forKey: Keys.rainGlyphSet) ?? "")
-                ?? .default,
+                ?? defaultRainGlyphSet,
             scanLinesIntensity: defaults.double(forKey: Keys.scanLinesIntensity),
             scanLinesVertical: defaults.bool(forKey: Keys.scanLinesVertical),
             useMatrixImageForLockScreen: defaults.object(forKey: Keys.useMatrixImageForLockScreen)
@@ -343,6 +362,7 @@ struct MatrixScreenSaverOptions: Equatable {
         defaults.set(options.characterWidth, forKey: Keys.characterWidth)
         defaults.set(options.characterHeight, forKey: Keys.characterHeight)
         defaults.set(options.rainDensity, forKey: Keys.rainDensity)
+        defaults.set(options.rainFallSpeed, forKey: Keys.rainFallSpeed)
         defaults.set(options.rainRunForever, forKey: Keys.rainRunForever)
         defaults.set(options.rainDurationSeconds, forKey: Keys.rainDurationSeconds)
         defaults.set(options.frameRate, forKey: Keys.frameRate)
@@ -357,38 +377,79 @@ struct MatrixScreenSaverOptions: Equatable {
     }
 }
 
+/// Presents live settings in the native screen saver sheet or wallpaper window.
 final class MatrixScreenSaverOptionsSheetController: NSObject,
-    NSTextFieldDelegate, NSWindowDelegate,
+    NSTextFieldDelegate, NSWindowDelegate, NSTabViewDelegate,
     NSTableViewDataSource, NSTableViewDelegate
 {
-    private enum ValidationError: LocalizedError {
-        case neoMessageSpeedFactor
-        case cmdOutputHoldSeconds
-        case rainDensity
-        case frameRate
-        case errorRate
-        case rainDurationSeconds
-
-        var errorDescription: String? {
-            switch self {
-            case .neoMessageSpeedFactor:
-                return "Intro typing speed must be a positive number."
-            case .cmdOutputHoldSeconds:
-                return "Output hold must be a finite non-negative number of seconds."
-            case .rainDensity:
-                return "Rain density must be a positive number."
-            case .frameRate:
-                return "Frame rate must be a positive number less than or equal to 1000."
-            case .errorRate:
-                return "Error rate must be a non-negative number."
-            case .rainDurationSeconds:
-                return "Rain duration must be a positive integer (1–9999 seconds)."
-            }
+    /// Lets Escape dismiss the options just like the window’s close button.
+    private final class OptionsWindow: NSWindow {
+        /// Uses the usual close path when no text field intercepts Escape.
+        override func cancelOperation(_ sender: Any?) {
+            (delegate as? MatrixScreenSaverOptionsSheetController)?.dismissOptions(sender)
         }
     }
 
-    /// Delivers validated options to either the saver view or the wallpaper host.
+    /// Delivers each distinct, validated settings change to the host.
     private let onApply: (MatrixScreenSaverOptions) -> Void
+    /// The accepted values, independent of rounded displays and unfinished text edits.
+    private var appliedOptions = MatrixScreenSaverOptions()
+    /// Tracks the main-dialog field whose draft can outlive a debounce tick.
+    private var editedField: NSTextField?
+    /// Coalesces rapid typing before updating the renderer.
+    private var textEditTimer: Timer?
+    /// Coalesces rapid movement across both sliders before updating the hosts.
+    private var sliderEditTimer: Timer?
+    /// The latest scan line edit, if it differs from the accepted intensity.
+    private var pendingScanLinesIntensity: Double?
+    /// The latest size edit, leaving custom saved dimensions alone until the slider is used.
+    private var pendingCharacterSize: (width: Int, height: Int)?
+    /// Retains each numeric field’s original help while displaying a validation error.
+    private var numericHelp: [NSTextField: (label: NSTextField, description: String)] = [:]
+
+    /// Associates discrete controls with the setting they own.
+    private lazy var checkboxOptions: [NSButton: WritableKeyPath<MatrixScreenSaverOptions, Bool>] =
+        [
+            neoMessageSceneCheckbox: \.neoMessageSceneEnabled,
+            cmdSceneCheckbox: \.cmdSceneEnabled,
+            numberSceneCheckbox: \.numberSceneEnabled,
+            twinkleCheckbox: \.twinkleEnabled,
+            diffuseCheckbox: \.diffuseEnabled,
+            rainRunForeverCheckbox: \.rainRunForever,
+            lockScreenImageCheckbox: \.useMatrixImageForLockScreen,
+        ]
+
+    /// Decimal inputs share a parser but retain their own bounds and recovery messages.
+    private lazy var decimalOptions:
+        [NSTextField: (
+            key: WritableKeyPath<MatrixScreenSaverOptions, Double>, range: ClosedRange<Double>,
+            help: String
+        )] = [
+            neoMessageSpeedFactorField: (
+                \.neoMessageSpeedFactor, .leastNonzeroMagnitude ... .infinity,
+                "Enter a positive typing speed."
+            ),
+            cmdOutputHoldSecondsField: (
+                \.cmdOutputHoldSeconds, 0 ... .infinity,
+                "Enter a non-negative number of seconds."
+            ),
+            rainDensityField: (
+                \.rainDensity, .leastNonzeroMagnitude ... .infinity,
+                "Enter a positive rain density."
+            ),
+            rainFallSpeedField: (
+                \.rainFallSpeed,
+                MatrixRendererLimits
+                    .minimumRainFallSpeed...MatrixRendererLimits.maximumRainFallSpeed,
+                "Enter a fall speed from 0.1 to 4."
+            ),
+            frameRateField: (
+                \.frameRate, .leastNonzeroMagnitude...MatrixScreenSaverOptions.maximumFrameRate,
+                "Enter a frame rate greater than 0 and at most 1000."
+            ),
+            errorRateField: (\.errorRate, 0 ... .infinity, "Enter a non-negative change rate."),
+        ]
+
     var onClose: (() -> Void)?
 
     /// Handles the notice's install or select button on the main thread without applying edits.
@@ -398,15 +459,28 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private let installationBanner = NSStackView()
     /// Explains whether the companion needs installation or selection without blocking settings edits.
     private let installationMessage = NSTextField(wrappingLabelWithString: "")
-    /// Installation or selection action that never replaces the settings window's default Save button.
+    /// Installation or selection action that never replaces the settings window's default OK button.
     private let installScreenSaverButton = NSButton(
         title: "Install Screen Saver", target: nil, action: nil)
 
     private let window: NSWindow
     private let rootStack = NSStackView()
-    /// Scrolls settings on smaller displays while keeping actions visible.
-    private let optionsScrollView = NSScrollView()
-    private var optionsHeight: NSLayoutConstraint?
+    /// Keeps native tab selectors outside each page's scroll viewport.
+    private let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: normalTabWidth, height: 64))
+    /// Preferred width including native tab chrome, before accounting for narrow displays.
+    private static let normalTabWidth: CGFloat = 640
+    /// Inset from the native page viewport to the arranged controls.
+    private static let pagePadding: CGFloat = 16
+    /// Sizes the entire native tab frame, whose AppKit alignment rectangle is smaller.
+    private lazy var tabContainer = NSView(frame: tabs.frame)
+    private lazy var tabWidth = tabContainer.widthAnchor.constraint(
+        equalToConstant: Self.normalTabWidth)
+    private lazy var tabHeight = tabContainer.heightAnchor.constraint(
+        equalToConstant: tabs.frame.height)
+    private lazy var bannerWidth = installationBanner.widthAnchor.constraint(
+        equalToConstant: Self.normalTabWidth)
+    /// Prevents synchronous window notifications from starting another fit mid-resize.
+    private var isFittingWindow = false
     private let neoMessageSceneCheckbox = NSButton(
         checkboxWithTitle: "Show Neo message", target: nil, action: nil)
     private let neoMessageSpeedFactorField = NSTextField(string: "")
@@ -422,9 +496,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private static let handleColumnID = NSUserInterfaceItemIdentifier("handle")
     private static let textColumnID = NSUserInterfaceItemIdentifier("lineText")
     private static let removeColumnID = NSUserInterfaceItemIdentifier("remove")
-    private var pendingLines: [String] = MatrixScreenSaverOptions.defaultNeoMessageLines
     private var linesEditorWindow: NSWindow?
-    /// The shared list edits only one scene's pending values at a time.
+    /// The shared list edits only one scene's values at a time.
     private var editingCommands = false
     /// Describes the active list's limits without sharing its persisted values.
     private var editorDescriptionLabel: NSTextField?
@@ -456,8 +529,6 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     /// Runs the complete list in a newly shuffled order for each cycle.
     private let commandsShuffleRadio = NSButton(
         radioButtonWithTitle: "All commands in random order", target: nil, action: nil)
-    /// Commands accepted in the editor, not persisted until the main dialog is accepted.
-    private var pendingCommands: [String] = []
     private let numberSceneCheckbox = NSButton(
         checkboxWithTitle: "Show trace program", target: nil, action: nil)
     private let twinkleCheckbox = NSButton(
@@ -496,6 +567,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return NSTextField(labelWithString: "\(pair.width)×\(pair.height)")
     }()
     private let rainDensityField = NSTextField(string: "")
+    private let rainFallSpeedField = NSTextField(string: "")
     private let rainRunForeverCheckbox = NSButton(
         checkboxWithTitle: "Run forever", target: nil, action: nil)
     private let rainDurationField = NSTextField(string: "")
@@ -505,6 +577,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private let frameRateField = NSTextField(string: "")
     private let errorRateField = NSTextField(string: "")
     private let charactersField = NSTextField(string: "")
+    /// Clears the saved character override while the Custom preset is selected.
+    private let glyphResetButton = NSButton(title: "Reset", target: nil, action: nil)
     /// Pull-down listing installed fonts with one selected entry.
     private let rainFontsButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private let rainFontsResetButton = NSButton(title: "Reset", target: nil, action: nil)
@@ -514,18 +588,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     }
     /// Wrapping native text uses the same font fallback as the renderer.
     private let rainGlyphPreview = NSTextField(wrappingLabelWithString: "")
-    private var selectedRainGlyphSet: RainGlyphSet = .default
-    /// Zero or one selected font, kept in the persisted array format.
-    private var selectedRainFonts: [String] = []
     private var didClose = false
 
     /// Creates native options UI with a host-owned apply action.
     ///
     /// - Parameters:
-    ///   - onApply: Receives validated options when the user chooses Save.
+    ///   - onApply: Receives a snapshot when a valid setting changes.
     init(onApply: @escaping (MatrixScreenSaverOptions) -> Void) {
         self.onApply = onApply
-        window = NSWindow(
+        window = OptionsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
             styleMask: [.titled, .closable],
             backing: .buffered,
@@ -537,13 +608,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
     /// Updates all controls from the supplied options snapshot.
     func prepare(using options: MatrixScreenSaverOptions) {
+        discardTextEdit()
+        discardSliderEdits()
+        appliedOptions = options.sanitized()
+        let options = appliedOptions
+        for field in numericHelp.keys { showNumericHelp(for: field) }
         neoMessageSceneCheckbox.state = options.neoMessageSceneEnabled ? .on : .off
         neoMessageSpeedFactorField.stringValue = Self.format(options.neoMessageSpeedFactor)
         cmdOutputHoldSecondsField.stringValue = Self.format(options.cmdOutputHoldSeconds)
         nameField.stringValue = options.name
-        pendingLines = options.neoMessageLines
         cmdSceneCheckbox.state = options.cmdSceneEnabled ? .on : .off
-        pendingCommands = options.commands
         commandsSequenceRadio.state =
             options.commandsRunInSequence && !options.commandsShuffleSequence ? .on : .off
         commandsRandomRadio.state = options.commandsRunInSequence ? .off : .on
@@ -553,7 +627,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         twinkleCheckbox.state = options.twinkleEnabled ? .on : .off
         diffuseCheckbox.state = options.diffuseEnabled ? .on : .off
         scanLinesSlider.doubleValue = options.scanLinesIntensity * 100
-        scanLinesValueLabel.stringValue = "\(Int(options.scanLinesIntensity * 100))%"
+        scanLinesValueLabel.stringValue = "\(Int((options.scanLinesIntensity * 100).rounded()))%"
         scanLinesDirectionPopup.selectItem(at: options.scanLinesVertical ? 0 : 1)
         let sizeIndex =
             MatrixScreenSaverOptions.characterSizePairs.firstIndex(where: {
@@ -563,6 +637,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         let pair = MatrixScreenSaverOptions.characterSizePairs[sizeIndex]
         characterSizeValueLabel.stringValue = "\(pair.width)×\(pair.height)"
         rainDensityField.stringValue = Self.format(options.rainDensity)
+        rainFallSpeedField.stringValue = Self.format(options.rainFallSpeed)
         rainRunForeverCheckbox.state = options.rainRunForever ? .on : .off
         rainDurationField.stringValue = Self.format(options.rainDurationSeconds)
         rainDurationField.isEnabled = !options.rainRunForever
@@ -570,16 +645,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         updateLockScreenImage(enabled: options.useMatrixImageForLockScreen)
         errorRateField.stringValue = Self.format(options.errorRate)
         charactersField.stringValue = options.characters
-        selectedRainFonts = options.sanitized().rainFonts
-        selectedRainGlyphSet = options.rainGlyphSet
         updateRainGlyphControls()
-        rebuildRainFontsMenu()
         updateSceneControls()
+        sizeWindowToFitContent()
     }
 
-    /// Reflects a menu change without discarding other unsaved settings.
+    /// Reflects an already persisted menu change without disturbing edits in progress.
     /// - Parameter enabled: The shared lock-screen image preference.
     func updateLockScreenImage(enabled: Bool) {
+        appliedOptions.useMatrixImageForLockScreen = enabled
         lockScreenImageCheckbox.state = enabled ? .on : .off
     }
 
@@ -596,12 +670,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     ///   - isEnabled: Whether an explicit click can start an operation; false while busy.
     func updateScreenSaverNotice(message: String?, actionTitle: String, isEnabled: Bool) {
         let hidden = onScreenSaverAction == nil || message == nil
-        let changedVisibility = installationBanner.isHidden != hidden
+        let text = message ?? ""
+        let changedText =
+            installationMessage.stringValue != text
+            || installScreenSaverButton.title != actionTitle
+        let refit = installationBanner.isHidden != hidden || (!hidden && changedText)
         installationBanner.isHidden = hidden
-        installationMessage.stringValue = message ?? ""
+        installationMessage.stringValue = text
         installScreenSaverButton.title = actionTitle
         installScreenSaverButton.isEnabled = isEnabled
-        if changedVisibility { sizeWindowToFitContent() }
+        if refit { sizeWindowToFitContent() }
     }
 
     /// Forwards an explicit install or select click to the wallpaper host without applying settings.
@@ -609,20 +687,61 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         onScreenSaverAction?()
     }
 
-    /// Validates and applies the edited options.
-    @objc private func apply(_ sender: Any?) {
-        do {
-            let options = try validatedOptions()
-            onApply(options)
-            closeSheet(with: .OK)
-        } catch {
-            presentValidationAlert(message: error.localizedDescription)
+    /// Applies an individual control change without rereading other controls.
+    /// - Parameter edit: The mutation to apply to the last accepted snapshot.
+    private func applyOptions(_ edit: (inout MatrixScreenSaverOptions) -> Void) {
+        var options = appliedOptions
+        edit(&options)
+        options = options.sanitized()
+        guard options != appliedOptions else { return }
+        appliedOptions = options
+        onApply(options)
+    }
+
+    /// Restarts the debounce only while there are slider edits to deliver.
+    private func scheduleSliderApply() {
+        sliderEditTimer?.invalidate()
+        sliderEditTimer = nil
+        guard pendingScanLinesIntensity != nil || pendingCharacterSize != nil else { return }
+        let timer = Timer(timeInterval: 0.2, repeats: false) { [weak self] _ in
+            self?.flushSliderEdits()
+        }
+        sliderEditTimer = timer
+        // A pause should preview the latest value even while AppKit is tracking a drag.
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Merges slider edits into the latest accepted snapshot before notifying the host once.
+    private func flushSliderEdits() {
+        let scanLinesIntensity = pendingScanLinesIntensity
+        let characterSize = pendingCharacterSize
+        discardSliderEdits()
+        guard scanLinesIntensity != nil || characterSize != nil else { return }
+        applyOptions {
+            if let scanLinesIntensity { $0.scanLinesIntensity = scanLinesIntensity }
+            if let characterSize {
+                $0.characterWidth = characterSize.width
+                $0.characterHeight = characterSize.height
+            }
         }
     }
 
-    /// Dismisses the sheet without persisting any changes.
-    @objc private func cancel(_ sender: Any?) {
-        closeSheet(with: .cancel)
+    /// Cancels slider delivery and clears both pending values.
+    private func discardSliderEdits() {
+        sliderEditTimer?.invalidate()
+        sliderEditTimer = nil
+        pendingScanLinesIntensity = nil
+        pendingCharacterSize = nil
+    }
+
+    /// Dismisses the options after the active field has finished editing.
+    @objc private func dismissOptions(_ sender: Any?) {
+        finishTextEditing()
+        if let sheetParent = window.sheetParent {
+            sheetParent.endSheet(window, returnCode: .OK)
+        }
+        window.orderOut(nil)
+        finishClosing()
     }
 
     /// Opens the repository URL in the default browser.
@@ -639,10 +758,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         }
     }
 
-    /// Restores the controls to the default option values.
+    /// Restores and applies the complete default snapshot in one update.
     @objc private func resetToDefaults(_ sender: Any?) {
-        pendingLines = MatrixScreenSaverOptions.defaultNeoMessageLines
-        prepare(using: MatrixScreenSaverOptions())
+        discardTextEdit()
+        discardSliderEdits()
+        applyOptions { $0 = MatrixScreenSaverOptions() }
+        prepare(using: appliedOptions)
     }
 
     /// Constructs the native AppKit options sheet content and layout.
@@ -653,24 +774,13 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         characterSizeSlider.target = self
         characterSizeSlider.action = #selector(characterSizeSliderChanged(_:))
-        neoMessageSpeedFactorField.formatter = Self.numberFormatter
-        cmdOutputHoldSecondsField.formatter = Self.numberFormatter
-        cmdOutputHoldSecondsField.delegate = self
-        rainDensityField.formatter = Self.numberFormatter
-        rainDurationField.formatter = Self.integerFormatter
-        frameRateField.formatter = Self.numberFormatter
-        errorRateField.formatter = Self.numberFormatter
-        neoMessageSpeedFactorField.delegate = self
-        rainDensityField.delegate = self
-        rainDurationField.delegate = self
-        frameRateField.delegate = self
-        errorRateField.delegate = self
-        charactersField.delegate = self
-        rainRunForeverCheckbox.target = self
-        rainRunForeverCheckbox.action = #selector(rainRunForeverCheckboxChanged(_:))
-        for checkbox in [neoMessageSceneCheckbox, cmdSceneCheckbox, numberSceneCheckbox] {
+        characterSizeSlider.isContinuous = true
+        for field in Array(decimalOptions.keys) + [rainDurationField, nameField, charactersField] {
+            field.delegate = self
+        }
+        for checkbox in checkboxOptions.keys {
             checkbox.target = self
-            checkbox.action = #selector(sceneCheckboxChanged(_:))
+            checkbox.action = #selector(checkboxChanged(_:))
         }
 
         rootStack.orientation = .vertical
@@ -680,6 +790,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
         installationMessage.textColor = .secondaryLabelColor
+        installationMessage.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         installationBanner.orientation = .horizontal
         installationBanner.alignment = .centerY
         installationBanner.spacing = 12
@@ -693,7 +804,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         installationBanner.addArrangedSubview(installationMessage)
         installationBanner.addArrangedSubview(installScreenSaverButton)
         rootStack.addArrangedSubview(installationBanner)
-        installationBanner.widthAnchor.constraint(equalToConstant: 640).isActive = true
+        bannerWidth.isActive = true
 
         let aboutButton = NSButton(
             title: "About the project", target: self, action: #selector(openRepository(_:)))
@@ -702,15 +813,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         aboutButton.contentTintColor = .linkColor
         aboutButton.font = .systemFont(ofSize: 13)
 
-        // Tab pages lay out during insertion, before Auto Layout sizes the tab view.
-        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 640, height: 620))
-        tabs.translatesAutoresizingMaskIntoConstraints = false
         tabs.addTabViewItem(
             makeOptionsTab(
                 title: "General",
                 views: [
                     makeDescriptionLabel(
-                        "Shared settings for the screen saver and animated wallpaper."),
+                        "Changes apply automatically to the screen saver and animated wallpaper."),
                     makeOptionsGroup(
                         title: "Rendering",
                         views: [
@@ -758,6 +866,13 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                         title: "2. Custom commands", views: [makeCustomShellCommandsSection()]),
                     makeOptionsGroup(title: "3. Trace program", views: [numberSceneCheckbox]),
                 ]))
+        glyphResetButton.target = self
+        glyphResetButton.action = #selector(resetRainCharacters(_:))
+        glyphResetButton.bezelStyle = .rounded
+        glyphResetButton.controlSize = .small
+        glyphResetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        glyphResetButton.setAccessibilityLabel("Reset custom glyphs")
+        glyphResetButton.toolTip = "Restore the selected glyph set"
         tabs.addTabViewItem(
             makeOptionsTab(
                 title: "Rain",
@@ -770,7 +885,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                             makeRainFontsSection(),
                             makeTextSection(
                                 title: "Custom glyphs", field: charactersField,
-                                description: "Leave empty to use the selected font’s character set."
+                                description: MatrixScreenSaverOptions.charactersDescription,
+                                trailingButton: glyphResetButton
                             ),
                         ]),
                     makeOptionsGroup(
@@ -779,6 +895,9 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                             makeNumericSection(
                                 title: "Density", field: rainDensityField,
                                 description: "Number of falling streams. 1 is normal density."),
+                            makeNumericSection(
+                                title: "Fall speed", field: rainFallSpeedField,
+                                description: "Speed of falling streams. 1 is normal speed."),
                             makeRainDurationSection(),
                             makeNumericSection(
                                 title: "Change rate", field: errorRateField,
@@ -793,45 +912,19 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                                 description: "Add a soft glow around falling characters.")
                         ]),
                 ]))
-        optionsScrollView.borderType = .noBorder
-        optionsScrollView.drawsBackground = false
-        optionsScrollView.hasVerticalScroller = true
-        optionsScrollView.autohidesScrollers = true
-        optionsScrollView.scrollerStyle = .overlay
-        optionsScrollView.documentView = tabs
-        rootStack.addArrangedSubview(optionsScrollView)
-        optionsHeight = optionsScrollView.heightAnchor.constraint(equalToConstant: 620)
-        optionsHeight?.isActive = true
-
+        tabs.autoresizingMask = [.width, .height]
+        tabContainer.addSubview(tabs)
+        rootStack.addArrangedSubview(tabContainer)
         let groupWidth = -(rootStack.edgeInsets.left + rootStack.edgeInsets.right)
-        // Reserve space for the longest page so every setting stays visible when switching tabs.
         NSLayoutConstraint.activate([
-            tabs.widthAnchor.constraint(equalToConstant: 640),
-            tabs.heightAnchor.constraint(equalToConstant: 620),
-            optionsScrollView.widthAnchor.constraint(
+            tabContainer.widthAnchor.constraint(
                 equalTo: rootStack.widthAnchor, constant: groupWidth),
-            optionsScrollView.widthAnchor.constraint(equalToConstant: 640),
+            tabWidth, tabHeight,
         ])
 
-        let buttons = NSStackView()
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        buttons.alignment = .centerY
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-
-        let resetButton = NSButton(
-            title: "Restore Defaults", target: self, action: #selector(resetToDefaults(_:)))
-        let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel(_:)))
-        let okButton = NSButton(title: "Save", target: self, action: #selector(apply(_:)))
-        okButton.keyEquivalent = "\r"
-        cancelButton.keyEquivalent = "\u{1b}"
+        let okButton = NSButton(title: "OK", target: self, action: #selector(dismissOptions(_:)))
         okButton.bezelStyle = .rounded
-        cancelButton.bezelStyle = .rounded
-        resetButton.bezelStyle = .rounded
         okButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        buttons.addArrangedSubview(cancelButton)
-        buttons.addArrangedSubview(okButton)
 
         let footer = NSStackView()
         footer.orientation = .horizontal
@@ -873,9 +966,14 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         spacerRight.setContentHuggingPriority(.defaultLow, for: .horizontal)
         spacerRight.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let resetButton = NSButton(
+            title: "Restore Defaults", target: self, action: #selector(resetToDefaults(_:)))
+        resetButton.bezelStyle = .rounded
+        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+
         footer.addArrangedSubview(resetButton)
         footer.addArrangedSubview(spacerRight)
-        footer.addArrangedSubview(buttons)
+        footer.addArrangedSubview(okButton)
 
         let informationSpacer = NSView()
         informationSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -885,16 +983,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         information.alignment = .centerY
         information.spacing = 8
         rootStack.addArrangedSubview(information)
-        information.widthAnchor.constraint(equalTo: tabs.widthAnchor).isActive = true
+        information.widthAnchor.constraint(equalTo: tabContainer.widthAnchor).isActive = true
         let separator = NSBox()
         separator.boxType = .separator
         rootStack.addArrangedSubview(separator)
-        separator.widthAnchor.constraint(equalTo: tabs.widthAnchor).isActive = true
+        separator.widthAnchor.constraint(equalTo: tabContainer.widthAnchor).isActive = true
         rootStack.setCustomSpacing(10, after: information)
         rootStack.setCustomSpacing(12, after: separator)
         rootStack.addArrangedSubview(footer)
-        buttons.setHuggingPriority(.required, for: .horizontal)
-        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+        okButton.setContentHuggingPriority(.required, for: .horizontal)
         footer.widthAnchor.constraint(equalTo: rootStack.widthAnchor, constant: groupWidth)
             .isActive = true
 
@@ -902,6 +999,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         contentView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(rootStack)
         window.contentView = contentView
+        window.defaultButtonCell = okButton.cell as? NSButtonCell
 
         NSLayoutConstraint.activate([
             rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -910,7 +1008,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
             rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
 
-        sizeWindowToFitContent()
+        tabs.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        sizeWindowToFitContent(resetScroll: true)
     }
 
     /// Groups controls by scope, using native borders and a readable section heading.
@@ -954,9 +1056,17 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         }
     }
 
-    /// Keeps fieldset enablement in sync with the scene toggles.
-    @objc private func sceneCheckboxChanged(_ sender: NSButton) {
+    /// Applies the toggled preference and updates any controls that depend on it.
+    @objc private func checkboxChanged(_ sender: NSButton) {
+        guard let key = checkboxOptions[sender] else { return }
+        if sender === neoMessageSceneCheckbox || sender === cmdSceneCheckbox
+            || sender === rainRunForeverCheckbox
+        {
+            finishTextEditing()
+        }
+        applyOptions { $0[keyPath: key] = sender.state == .on }
         updateSceneControls()
+        rainDurationField.isEnabled = !appliedOptions.rainRunForever
     }
 
     /// Groups shell command controls at their position in the intro sequence.
@@ -999,6 +1109,10 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         commandsSequenceRadio.state = sender === commandsSequenceRadio ? .on : .off
         commandsRandomRadio.state = sender === commandsRandomRadio ? .on : .off
         commandsShuffleRadio.state = sender === commandsShuffleRadio ? .on : .off
+        applyOptions {
+            $0.commandsRunInSequence = sender !== commandsRandomRadio
+            $0.commandsShuffleSequence = sender === commandsShuffleRadio
+        }
     }
 
     /// Opens a separate editor without changing the commands accepted by the main dialog.
@@ -1183,7 +1297,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         linesTableView.setAccessibilityLabel(
             editingCommands ? "Custom commands" : "Neo message lines")
         linesEditorAddButton.setAccessibilityLabel(editingCommands ? "Add command" : "Add message")
-        editorLines = editingCommands ? pendingCommands : pendingLines
+        finishTextEditing()
+        editorLines = editingCommands ? appliedOptions.commands : appliedOptions.neoMessageLines
         linesTableView.reloadData()
         refreshLinesSection()
         window.beginSheet(editor)
@@ -1193,16 +1308,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     @objc private func applyLines(_ sender: Any?) {
         linesEditorWindow?.makeFirstResponder(nil)
         flushEditorLines()
-        if editingCommands {
-            // Never truncate shell syntax into a different executable command; sanitize on main Apply.
-            pendingCommands = editorLines
-        } else {
-            pendingLines =
-                editorLines
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map { String($0.prefix(MatrixScreenSaverOptions.maxNeoMessageLineLength)) }
-        }
+        let key = editingCommands ? \MatrixScreenSaverOptions.commands : \.neoMessageLines
+        applyOptions { $0[keyPath: key] = editorLines }
         window.endSheet(linesEditorWindow ?? window)
     }
 
@@ -1398,21 +1505,47 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         Self.lineRowHeight
     }
 
-    /// Saves edits before scrolling recycles a row's text field.
+    /// Keeps list drafts local and coalesces typing in the main dialog.
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
-        if field === charactersField {
-            updateRainGlyphPreview()
+        if let linesEditorWindow, field.window === linesEditorWindow {
+            let row = linesTableView.row(for: field)
+            if editorLines.indices.contains(row) {
+                editorLines[row] = field.currentEditor()?.string ?? field.stringValue
+            }
             return
         }
-        let row = linesTableView.row(for: field)
-        guard editorLines.indices.contains(row) else { return }
-        editorLines[row] = field.stringValue
+        if field === charactersField { updateRainGlyphPreview() }
+        showNumericHelp(for: field)
+        editedField = field
+        textEditTimer?.invalidate()
+        textEditTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) {
+            [weak self] _ in
+            self?.applyTextEdit(finishing: false)
+        }
+    }
+
+    /// Applies the final field value immediately when focus leaves it.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === editedField else { return }
+        applyTextEdit(finishing: true)
+    }
+
+    /// Lets Escape close the dialog even when the main window’s field editor has focus.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector)
+        -> Bool
+    {
+        guard control.window === window, !textView.hasMarkedText(),
+            commandSelector == #selector(NSResponder.cancelOperation(_:))
+        else { return false }
+        dismissOptions(nil)
+        return true
     }
 
     /// Prevents AppKit's text substitutions from rewriting executable shell syntax.
     func controlTextDidBeginEditing(_ notification: Notification) {
         guard editingCommands, let field = notification.object as? NSTextField,
+            let linesEditorWindow, field.window === linesEditorWindow,
             let editor = field.currentEditor() as? NSTextView
         else { return }
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -1442,6 +1575,9 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         scanLinesSlider.target = self
         scanLinesSlider.action = #selector(scanLinesSliderChanged(_:))
+        scanLinesSlider.isContinuous = true
+        scanLinesDirectionPopup.target = self
+        scanLinesDirectionPopup.action = #selector(scanLinesDirectionChanged(_:))
         scanLinesSlider.translatesAutoresizingMaskIntoConstraints = false
         scanLinesSlider.widthAnchor.constraint(equalToConstant: 120).isActive = true
 
@@ -1460,8 +1596,20 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
+    /// Updates the percentage label immediately and queues a distinct overlay intensity.
     @objc private func scanLinesSliderChanged(_ sender: NSSlider) {
-        scanLinesValueLabel.stringValue = "\(Int(sender.doubleValue.rounded()))%"
+        let percent = sender.doubleValue.rounded()
+        scanLinesValueLabel.stringValue = "\(Int(percent))%"
+        let intensity = percent / 100
+        let applied = appliedOptions.scanLinesIntensity
+        guard intensity != (pendingScanLinesIntensity ?? applied) else { return }
+        pendingScanLinesIntensity = intensity == applied ? nil : intensity
+        scheduleSliderApply()
+    }
+
+    /// Applies a change in the overlay’s direction.
+    @objc private func scanLinesDirectionChanged(_ sender: NSPopUpButton) {
+        applyOptions { $0.scanLinesVertical = sender.indexOfSelectedItem == 0 }
     }
 
     /// Builds a checkbox row with its explanatory description.
@@ -1508,7 +1656,9 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         row.addArrangedSubview(field)
 
         stack.addArrangedSubview(row)
-        stack.addArrangedSubview(makeDescriptionLabel(description))
+        let help = makeDescriptionLabel(description)
+        numericHelp[field] = (help, description)
+        stack.addArrangedSubview(help)
         return stack
     }
 
@@ -1532,7 +1682,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainGlyphPreview.heightAnchor.constraint(equalToConstant: 48).isActive = true
         rainGlyphPreview.setAccessibilityLabel("Rain glyph sample")
         let note = makeDescriptionLabel(
-            "Classic and Resurrections include their own font and glyphs. Choose Default to customize them below."
+            "Resurrections and Classic use their bundled fonts and glyphs. Choose Custom to edit them."
         )
         let stack = NSStackView(views: [heading, row, rainGlyphPreview, note])
         stack.orientation = .vertical
@@ -1542,33 +1692,52 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainGlyphPreview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         note.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         row.toolTip =
-            "Classic and Resurrections use their original bundled fonts. Default uses the settings below."
+            "Resurrections and Classic keep their original fonts. Custom uses the Font setting below."
         return stack
     }
 
+    /// Preserves glyph edits and starts Custom with the system font when switching presets.
     @objc private func rainGlyphSetChanged(_ sender: NSButton) {
-        selectedRainGlyphSet = RainGlyphSet.allCases[sender.tag]
+        finishTextEditing()
+        let glyphSet = RainGlyphSet.allCases[sender.tag]
+        applyOptions {
+            if glyphSet == .custom, $0.rainGlyphSet != .custom {
+                $0.rainFonts = MatrixScreenSaverOptions.defaultRainFonts
+            }
+            $0.rainGlyphSet = glyphSet
+        }
         updateRainGlyphControls()
     }
 
-    /// Film glyphs require their matching font, so custom settings remain saved but inactive.
+    /// Keeps custom font and glyph controls inactive while using a film preset.
     private func updateRainGlyphControls() {
         for (preset, radio) in zip(RainGlyphSet.allCases, rainGlyphRadios) {
-            radio.state = preset == selectedRainGlyphSet ? .on : .off
+            radio.state = preset == appliedOptions.rainGlyphSet ? .on : .off
         }
-        let customEnabled = selectedRainGlyphSet == .default
+        let customEnabled = appliedOptions.rainGlyphSet == .custom
         rainFontsButton.isEnabled = customEnabled
         rainFontsResetButton.isEnabled = customEnabled
         charactersField.isEnabled = customEnabled
+        glyphResetButton.isEnabled = customEnabled
+        rebuildRainFontsMenu()
+        updateRainGlyphPreview()
+    }
+
+    /// Clears the override so the preview returns to the selected preset's repertoire.
+    @objc private func resetRainCharacters(_ sender: Any?) {
+        if editedField === charactersField { discardTextEdit() }
+        charactersField.abortEditing()
+        charactersField.stringValue = ""
+        applyOptions { $0.characters = "" }
         updateRainGlyphPreview()
     }
 
     /// Reads the renderer's actual repertoire so custom filtering and preset weighting stay consistent.
     private func updateRainGlyphPreview() {
         var options = MatrixScreenSaverOptions()
-        options.rainGlyphSet = selectedRainGlyphSet
-        options.rainFonts = selectedRainFonts
-        options.characters = charactersField.stringValue
+        options.rainGlyphSet = appliedOptions.rainGlyphSet
+        options.rainFonts = appliedOptions.rainFonts
+        options.characters = charactersField.currentEditor()?.string ?? charactersField.stringValue
         let renderer = NativeMatrixRenderer()
         renderer.updateConfiguration(options.sanitized().rendererConfiguration())
         let name = renderer.activeRainFonts.first
@@ -1598,12 +1767,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         let resetButton = rainFontsResetButton
         resetButton.target = self
-        resetButton.action = #selector(clearRainFonts(_:))
+        resetButton.action = #selector(resetRainFont(_:))
         resetButton.bezelStyle = .rounded
         resetButton.controlSize = .small
         resetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        resetButton.setAccessibilityLabel("Reset font to system default")
-        resetButton.toolTip = "Use the default system font"
+        resetButton.setAccessibilityLabel("Reset font to default")
+        resetButton.toolTip = "Use System Mono Font"
         let row = NSStackView(views: [heading, rainFontsButton, resetButton])
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -1613,35 +1782,34 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
-    /// Rebuilds the full font menu with the current selection.
+    /// Shows the preset's bundled font or the saved Custom font in the picker.
     private func rebuildRainFontsMenu() {
         let menu = NSMenu()
-        let systemFont = NSFont.monospacedSystemFont(ofSize: 16, weight: .medium)
-        // Resolve the backing family instead of exposing the system alias or face weights.
-        let backingFont = CTFontCreateWithGraphicsFont(
-            CTFontCopyGraphicsFont(systemFont, nil), 16, nil, nil)
-        let defaultTitle = "Default - \(CTFontCopyFamilyName(backingFont))"
-        let summary = selectedRainFonts.first ?? defaultTitle
+        let systemTitle = "System Mono Font"
+        let activeFont = appliedOptions.rainGlyphSet.fontName ?? appliedOptions.rainFonts.first
+        let summary = activeFont ?? systemTitle
         menu.addItem(NSMenuItem(title: summary, action: nil, keyEquivalent: ""))
 
-        let defaultItem = NSMenuItem(
-            title: defaultTitle, action: #selector(clearRainFonts(_:)), keyEquivalent: "")
-        defaultItem.target = self
-        defaultItem.state = selectedRainFonts.isEmpty ? .on : .off
-        menu.addItem(defaultItem)
+        let systemItem = NSMenuItem(
+            title: systemTitle, action: #selector(selectRainFont(_:)), keyEquivalent: "")
+        systemItem.target = self
+        systemItem.state = activeFont == nil ? .on : .off
 
         let bundledFonts = RainGlyphSet.allCases.compactMap(\.fontName)
-        let families = RainFontCatalog.families(alwaysInclude: selectedRainFonts).filter {
+        let families = RainFontCatalog.families(alwaysInclude: appliedOptions.rainFonts).filter {
             !bundledFonts.contains($0)
         }
         for (index, group) in [bundledFonts, families].enumerated() {
-            if index == 1 { menu.addItem(.separator()) }
+            if index == 1 {
+                menu.addItem(systemItem)
+                menu.addItem(.separator())
+            }
             for family in group {
                 let item = NSMenuItem(
                     title: family, action: #selector(selectRainFont(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = family
-                item.state = selectedRainFonts.contains(family) ? .on : .off
+                item.state = activeFont == family ? .on : .off
                 menu.addItem(item)
             }
         }
@@ -1649,23 +1817,28 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainFontsButton.selectItem(at: 0)
     }
 
-    /// Replaces the selected font without toggling an already selected font off.
+    /// Selects one font; the system font uses the existing empty selection.
     @objc private func selectRainFont(_ sender: NSMenuItem) {
-        guard let family = sender.representedObject as? String else { return }
-        selectedRainFonts = [family]
+        let family = sender.representedObject as? String
+        setSelectedRainFonts(family.map { [$0] } ?? [])
+    }
+
+    /// Restores the default font without changing the glyph set or custom characters.
+    @objc private func resetRainFont(_ sender: Any?) {
+        setSelectedRainFonts(MatrixScreenSaverOptions.defaultRainFonts)
+    }
+
+    /// Keeps the menu and glyph sample in sync with the selected font.
+    private func setSelectedRainFonts(_ fonts: [String]) {
+        applyOptions { $0.rainFonts = fonts }
         rebuildRainFontsMenu()
         updateRainGlyphPreview()
     }
 
-    /// Clears the selection so the built-in glyphs and system font are used.
-    @objc private func clearRainFonts(_ sender: Any?) {
-        selectedRainFonts = []
-        rebuildRainFontsMenu()
-        updateRainGlyphPreview()
-    }
-
-    /// Builds a labeled text input row with its description.
-    private func makeTextSection(title: String, field: NSTextField, description: String) -> NSView {
+    /// Builds a labeled text input row with its description and optional action.
+    private func makeTextSection(
+        title: String, field: NSTextField, description: String, trailingButton: NSButton? = nil
+    ) -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1690,6 +1863,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         row.addArrangedSubview(label)
         row.addArrangedSubview(field)
+        if let trailingButton { row.addArrangedSubview(trailingButton) }
 
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(makeDescriptionLabel(description))
@@ -1733,10 +1907,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         stack.addArrangedSubview(checkboxRow)
         stack.addArrangedSubview(secondsRow)
-        stack.addArrangedSubview(
-            makeDescriptionLabel(
-                "When off, rain winds down after this many seconds, then the scene sequence repeats."
-            ))
+        let description =
+            "When off, rain winds down after this many seconds, then the scene sequence repeats."
+        let help = makeDescriptionLabel(description)
+        numericHelp[rainDurationField] = (help, description)
+        stack.addArrangedSubview(help)
         return stack
     }
 
@@ -1776,26 +1951,31 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
+    /// Updates the size label immediately and queues a distinct grid size.
     @objc private func characterSizeSliderChanged(_ sender: NSSlider) {
         let index = Int(sender.doubleValue.rounded())
         let pair = MatrixScreenSaverOptions.characterSizePairs[index]
         characterSizeValueLabel.stringValue = "\(pair.width)×\(pair.height)"
-    }
-
-    @objc private func rainRunForeverCheckboxChanged(_ sender: NSButton) {
-        let isRunningForever = sender.state == .on
-        rainDurationField.isEnabled = !isRunningForever
+        let applied = (width: appliedOptions.characterWidth, height: appliedOptions.characterHeight)
+        guard pair != (pendingCharacterSize ?? applied) else { return }
+        pendingCharacterSize = pair == applied ? nil : pair
+        scheduleSliderApply()
     }
 
     /// Builds a top-aligned tab page with full-width sections so help text wraps within the page.
     private func makeOptionsTab(title: String, views: [NSView]) -> NSTabViewItem {
         let item = NSTabViewItem(identifier: title)
         item.label = title
-        // Start at the real page size so NSTabView never lays the page out at its 20pt placeholder width,
-        // which made the fixed-width rows report unsatisfiable constraints in the screen saver host.
-        let frame = NSRect(x: 0, y: 0, width: 640, height: 620)
-        let contentView = NSView(frame: frame)
-        item.view = contentView
+        let scroll = NSScrollView(frame: tabs.contentRect)
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.setAccessibilityLabel("\(title) settings")
+        let contentView = NSView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        scroll.documentView = contentView
+        item.view = scroll
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1805,11 +1985,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(
-                lessThanOrEqualTo: contentView.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(
+                equalTo: contentView.leadingAnchor, constant: Self.pagePadding),
+            stack.trailingAnchor.constraint(
+                equalTo: contentView.trailingAnchor, constant: -Self.pagePadding),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Self.pagePadding),
         ])
         for view in views {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -1828,135 +2008,128 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return label
     }
 
-    /// Validates all control values and returns a sanitized options snapshot.
-    private func validatedOptions() throws -> MatrixScreenSaverOptions {
-        let sizeIndex = Int(characterSizeSlider.doubleValue.rounded())
-        let sizePair = MatrixScreenSaverOptions.characterSizePairs[sizeIndex]
-        let neoMessageSpeedFactor = try parseDouble(
-            from: neoMessageSpeedFactorField, error: .neoMessageSpeedFactor)
-        let cmdOutputHoldSeconds = try parseDouble(
-            from: cmdOutputHoldSecondsField, error: .cmdOutputHoldSeconds)
-        guard cmdOutputHoldSeconds.isFinite, cmdOutputHoldSeconds >= 0 else {
-            throw ValidationError.cmdOutputHoldSeconds
+    /// Applies the current field if valid. Incomplete input only produces feedback when finished.
+    /// - Parameter finishing: Whether the field is losing focus or the dialog is closing.
+    private func applyTextEdit(finishing: Bool) {
+        guard let field = editedField else { return }
+        if finishing {
+            textEditTimer?.invalidate()
+            textEditTimer = nil
+            editedField = nil
         }
-        let rainDensity = try parseDouble(from: rainDensityField, error: .rainDensity)
-        let rainDurationSeconds = try parseInteger(
-            from: rainDurationField, error: .rainDurationSeconds)
-        let frameRate = try parseDouble(from: frameRateField, error: .frameRate)
-        let errorRate = try parseDouble(from: errorRateField, error: .errorRate)
-
-        guard neoMessageSpeedFactor > 0 else {
-            throw ValidationError.neoMessageSpeedFactor
+        let editor = field.currentEditor() as? NSTextView
+        if !finishing, editor?.hasMarkedText() == true { return }
+        let text = finishing ? field.stringValue : (editor?.string ?? field.stringValue)
+        if field === nameField {
+            applyOptions { $0.name = text }
+        } else if field === charactersField {
+            applyOptions { $0.characters = text }
+        } else {
+            applyNumericEdit(text, in: field, finishing: finishing)
         }
-        guard rainDensity > 0 else {
-            throw ValidationError.rainDensity
-        }
-        guard rainDurationSeconds >= MatrixScreenSaverOptions.minimumRainDurationSeconds else {
-            throw ValidationError.rainDurationSeconds
-        }
-        guard frameRate > 0, frameRate <= MatrixScreenSaverOptions.maximumFrameRate else {
-            throw ValidationError.frameRate
-        }
-        guard errorRate >= 0 else {
-            throw ValidationError.errorRate
-        }
-
-        return MatrixScreenSaverOptions(
-            neoMessageSceneEnabled: neoMessageSceneCheckbox.state == .on,
-            neoMessageSpeedFactor: neoMessageSpeedFactor,
-            name: nameField.stringValue,
-            neoMessageLines: pendingLines,
-            cmdSceneEnabled: cmdSceneCheckbox.state == .on,
-            cmdOutputHoldSeconds: cmdOutputHoldSeconds,
-            commands: pendingCommands,
-            commandsRunInSequence: commandsSequenceRadio.state == .on
-                || commandsShuffleRadio.state == .on,
-            commandsShuffleSequence: commandsShuffleRadio.state == .on,
-            numberSceneEnabled: numberSceneCheckbox.state == .on,
-            twinkleEnabled: twinkleCheckbox.state == .on,
-            diffuseEnabled: diffuseCheckbox.state == .on,
-            characterWidth: sizePair.width,
-            characterHeight: sizePair.height,
-            rainDensity: rainDensity,
-            rainRunForever: rainRunForeverCheckbox.state == .on,
-            rainDurationSeconds: rainDurationSeconds,
-            frameRate: frameRate,
-            errorRate: errorRate,
-            characters: charactersField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-            rainFonts: selectedRainFonts,
-            rainGlyphSet: selectedRainGlyphSet,
-            scanLinesIntensity: scanLinesSlider.doubleValue / 100,
-            scanLinesVertical: scanLinesDirectionPopup.indexOfSelectedItem == 0,
-            useMatrixImageForLockScreen: lockScreenImageCheckbox.state == .on
-        ).sanitized()
     }
 
-    /// Parses and validates an integer field.
-    private func parseInteger(from field: NSTextField, error: ValidationError) throws -> Int {
-        let trimmed = Self.normalizedIntegerText(field.stringValue)
-        field.stringValue = trimmed
-        guard let value = Int(trimmed) else {
-            throw error
+    /// Commits valid numbers or restores the last accepted value with inline help.
+    private func applyNumericEdit(_ text: String, in field: NSTextField, finishing: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let setting = decimalOptions[field] {
+            let normalized = trimmed.replacingOccurrences(of: ",", with: ".")
+            if let value = Double(normalized), value.isFinite, setting.range.contains(value),
+                !normalized.hasSuffix(".")
+            {
+                applyOptions { $0[keyPath: setting.key] = value }
+                if finishing {
+                    field.stringValue = Self.format(appliedOptions[keyPath: setting.key])
+                }
+            } else if finishing {
+                field.stringValue = Self.format(appliedOptions[keyPath: setting.key])
+                showNumericHelp(for: field, error: setting.help)
+            }
+        } else if field === rainDurationField {
+            let range =
+                MatrixScreenSaverOptions
+                .minimumRainDurationSeconds...MatrixScreenSaverOptions.maximumRainDurationSeconds
+            if let value = Int(trimmed), range.contains(value) {
+                applyOptions { $0.rainDurationSeconds = value }
+                if finishing { field.stringValue = Self.format(value) }
+            } else if finishing {
+                field.stringValue = Self.format(appliedOptions.rainDurationSeconds)
+                showNumericHelp(for: field, error: "Enter a whole number from 1 to 9999 seconds.")
+            }
         }
-        return value
     }
 
-    /// Parses and validates a decimal field.
-    private func parseDouble(from field: NSTextField, error: ValidationError) throws -> Double {
-        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = Self.normalizedDecimalText(trimmed)
-        field.stringValue = normalized
-        guard let value = Double(normalized) else {
-            throw error
-        }
-        return value
+    /// Reuses the field’s help row so an invalid value never opens another dialog.
+    private func showNumericHelp(for field: NSTextField, error: String? = nil) {
+        guard let help = numericHelp[field] else { return }
+        let text = error ?? help.description
+        let changed = help.label.stringValue != text
+        help.label.stringValue = text
+        help.label.textColor = error == nil ? .secondaryLabelColor : .systemRed
+        field.setAccessibilityHelp(text)
+        if changed && field.window === window { sizeWindowToFitContent() }
     }
 
-    /// Normalizes edited text before AppKit ends text field editing.
-    func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
-        let normalized = Self.normalizedDecimalText(fieldEditor.string)
-        fieldEditor.string = normalized
-        if let textField = control as? NSTextField {
-            textField.stringValue = normalized
-        }
-        return true
+    /// Finishes the active AppKit editor before closing or disabling its control.
+    private func finishTextEditing() {
+        guard editedField != nil else { return }
+        window.makeFirstResponder(nil)
+        applyTextEdit(finishing: true)
     }
 
-    /// Routes the window close button through the sheet dismissal path.
+    /// Drops pending text before replacing the entire settings snapshot.
+    private func discardTextEdit() {
+        textEditTimer?.invalidate()
+        textEditTimer = nil
+        let field = editedField
+        editedField = nil
+        field?.abortEditing()
+    }
+
+    /// Fits each newly selected tab and starts its viewport at the top.
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        sizeWindowToFitContent(resetScroll: true)
+    }
+
+    /// Uses the presenting display once the window or attached sheet is shown.
+    func windowDidBecomeKey(_ notification: Notification) {
+        sizeWindowToFitContent()
+    }
+
+    /// Refits when the window crosses to a different display.
+    func windowDidChangeScreen(_ notification: Notification) {
+        sizeWindowToFitContent()
+    }
+
+    /// Refits attached sheets when their parent moves the native sheet anchor.
+    func windowDidMove(_ notification: Notification) {
+        if window.sheetParent != nil { sizeWindowToFitContent() }
+    }
+
+    /// Keeps the viewport within the work area after display configuration changes.
+    @objc private func screenParametersChanged(_ notification: Notification) {
+        sizeWindowToFitContent()
+    }
+
+    /// Routes the native close button through the same dismissal path as OK.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        closeSheet(with: .cancel)
+        dismissOptions(sender)
         return false
     }
 
-    /// Finalizes cleanup when the sheet window closes.
+    /// Finalizes any active edit if the window closes programmatically.
     func windowWillClose(_ notification: Notification) {
+        finishTextEditing()
         finishClosing()
     }
 
-    /// Presents a native validation error alert above the options sheet.
-    private func presentValidationAlert(message: String) {
-        let alert = NSAlert()
-        alert.messageText = "Invalid option value"
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
-    }
-
-    /// Closes the sheet with the provided modal response code.
-    private func closeSheet(with returnCode: NSApplication.ModalResponse) {
-        if let sheetParent = window.sheetParent {
-            sheetParent.endSheet(window, returnCode: returnCode)
-        }
-        window.orderOut(nil)
-        finishClosing()
-    }
-
-    /// Runs the one-time close callback shared by all dismissal paths.
+    /// Delivers pending sliders before the one-time close callback.
     private func finishClosing() {
         guard !didClose else {
             return
         }
         didClose = true
+        flushSliderEdits()
         onClose?()
     }
 
@@ -1970,44 +2143,86 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         "\(value)"
     }
 
-    /// Normalizes decimal text to use a period separator.
-    private static func normalizedDecimalText(_ value: String) -> String {
-        value.replacingOccurrences(of: ",", with: ".")
-    }
+    /// Sizes the document to its contents and limits only the viewport to the available space.
+    /// - Parameter resetScroll: Whether selection changed and the page should start at its top leading edge.
+    private func sizeWindowToFitContent(resetScroll: Bool = false) {
+        guard !isFittingWindow, let content = window.contentView,
+            let scroll = tabs.selectedTabViewItem?.view as? NSScrollView,
+            let document = scroll.documentView, let stack = document.subviews.first as? NSStackView
+        else { return }
+        isFittingWindow = true
+        defer { isFittingWindow = false }
 
-    /// Trims integer text before parsing.
-    private static func normalizedIntegerText(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+        let visible = scroll.documentVisibleRect
+        let rightToLeft = document.userInterfaceLayoutDirection == .rightToLeft
+        let offsetFromLeading =
+            rightToLeft
+            ? document.bounds.maxX - visible.maxX : visible.minX - document.bounds.minX
+        let offsetFromTop = document.bounds.maxY - visible.maxY
+        let sheetParent = window.sheetParent
+        let screen = sheetParent?.screen ?? window.screen ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
+        let horizontalMargins = rootStack.edgeInsets.left + rootStack.edgeInsets.right
+        let availableWidth = (visibleFrame?.width ?? .infinity) - horizontalMargins
+        tabWidth.constant = min(Self.normalTabWidth, availableWidth)
+        bannerWidth.constant = tabWidth.constant
+        content.layoutSubtreeIfNeeded()
 
-    /// Fits the fixed-size pages and action area without making the window user-resizable.
-    private func sizeWindowToFitContent() {
-        guard let contentView = window.contentView else {
-            return
+        // Keep fixed rows usable at their fitting width without widening the window.
+        let tabRect = tabs.contentRect
+        let normalPageWidth = Self.normalTabWidth - (tabs.bounds.width - tabRect.width)
+        let minimumPageWidth = min(
+            normalPageWidth, ceil(stack.fittingSize.width + 2 * Self.pagePadding))
+        let documentWidth = max(scroll.contentSize.width, minimumPageWidth)
+        scroll.hasHorizontalScroller = documentWidth > scroll.contentSize.width
+        document.setFrameSize(NSSize(width: documentWidth, height: document.frame.height))
+        document.layoutSubtreeIfNeeded()
+        let documentHeight = ceil(stack.fittingSize.height + 2 * Self.pagePadding)
+        document.setFrameSize(NSSize(width: documentWidth, height: documentHeight))
+
+        let frame = window.frame
+        let currentContentSize = window.contentRect(forFrameRect: frame).size
+        let windowChrome = frame.height - currentContentSize.height
+        let tabChrome = tabs.bounds.height - tabRect.height
+        let fixedHeight =
+            rootStack.fittingSize.height - tabHeight.constant + tabChrome + windowChrome
+        var availableHeight = visibleFrame?.height ?? .infinity
+        if sheetParent != nil, let visibleFrame {
+            // AppKit grows attached sheets down from their parent's title bar.
+            availableHeight = min(availableHeight, frame.maxY - visibleFrame.minY)
         }
-
-        contentView.layoutSubtreeIfNeeded()
-        // Keep Save/Cancel on screen; only the fixed-size tab document scrolls.
-        let currentHeight = optionsHeight?.constant ?? 620
-        let chromeHeight =
-            window.frame.height - window.contentRect(forFrameRect: window.frame).height
-        let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 1000
-        let otherHeight = rootStack.fittingSize.height - currentHeight
-        optionsHeight?.constant = min(
-            620, max(120, availableHeight - chromeHeight - otherHeight - 24))
-        contentView.layoutSubtreeIfNeeded()
-        let fittingSize = rootStack.fittingSize
-        let contentSize = NSSize(
-            width: ceil(fittingSize.width),
-            height: ceil(fittingSize.height)
-        )
-        window.contentMinSize = contentSize
-        window.setContentSize(contentSize)
-        if optionsHeight?.constant != currentHeight, let document = optionsScrollView.documentView {
-            document.scroll(
-                NSPoint(
-                    x: 0, y: max(0, document.frame.height - optionsScrollView.contentSize.height)))
+        availableHeight -= fixedHeight
+        tabHeight.constant = min(documentHeight, max(1, floor(availableHeight))) + tabChrome
+        let fitting = rootStack.fittingSize
+        let size = NSSize(width: ceil(fitting.width), height: ceil(fitting.height))
+        if sheetParent != nil {
+            if size != currentContentSize { window.setContentSize(size) }
+        } else {
+            // Grow down from the existing title bar, then keep the window on its display.
+            let frameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+            var origin = NSPoint(x: frame.minX, y: frame.maxY - frameSize.height)
+            if let visibleFrame {
+                origin.x = max(
+                    visibleFrame.minX, min(origin.x, visibleFrame.maxX - frameSize.width))
+                origin.y = max(
+                    visibleFrame.minY, min(origin.y, visibleFrame.maxY - frameSize.height))
+            }
+            let fittedFrame = NSRect(origin: origin, size: frameSize)
+            if fittedFrame != frame { window.setFrame(fittedFrame, display: true) }
         }
+        content.layoutSubtreeIfNeeded()
+
+        let leadingOffset = resetScroll ? 0 : max(0, offsetFromLeading)
+        let topOffset = resetScroll ? 0 : max(0, offsetFromTop)
+        let visibleLeft =
+            rightToLeft
+            ? document.bounds.maxX - scroll.contentSize.width - leadingOffset
+            : document.bounds.minX + leadingOffset
+        let visibleBottom = max(
+            document.bounds.minY, document.bounds.maxY - topOffset - scroll.contentSize.height)
+        let point = NSPoint(x: visibleLeft, y: visibleBottom)
+        scroll.contentView.scroll(to: document.convert(point, to: scroll.contentView))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private static let fourDigitFieldWidth: CGFloat = {
@@ -2039,12 +2254,4 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return formatter
     }()
 
-    private static let integerFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .none
-        formatter.usesGroupingSeparator = false
-        formatter.maximumFractionDigits = 0
-        return formatter
-    }()
 }

@@ -203,9 +203,9 @@ The active renderer currently ports `rain-forever` and can optionally start with
 
 ## Fonts and glyph sets
 
-The **Glyph set** radio buttons in **Rain** select **Default**, **Classic**, or **Resurrections**. Classic and Resurrections use their original bundled fonts and glyph artwork. Default keeps the existing configurable rain. Switching presets preserves your custom font and character settings; these controls are editable when Default is selected.
+The **Glyph set** radio buttons in **Rain** select **Resurrections**, **Classic**, or **Custom**. Resurrections (the default) and Classic use their original bundled fonts and glyph artwork. Only the Custom preset enables the Font picker and Custom glyphs field. Switching to a film preset keeps your custom font and glyphs saved. Reset beside the glyph field clears the override and restores the selected font’s default repertoire.
 
-The **Font** option selects one installed font family, including hidden fonts discovered in the standard system and user font folders. Choosing another font replaces the selection; Reset restores the system font. Existing multi-font settings retain only the first font. Default and custom characters missing from the selected font use macOS font fallback when glyph images are cached, with no extra font lookup during playback. Install any additional fonts yourself.
+The **Font** option selects one installed font family, including hidden fonts discovered in the standard system and user font folders. Switching to Custom selects System Mono Font. You can then choose another font or use Reset to restore System Mono Font. Existing multi-font settings retain only the first font. Default and custom characters missing from the selected font use macOS font fallback when glyph images are cached, with no extra font lookup during playback. Install any additional fonts yourself.
 
 The bundled [Matrix Code](https://github.com/Rezmason/matrix/raw/master/assets/Matrix-Code.ttf) and [Matrix Resurrected](https://github.com/Rezmason/matrix/raw/master/assets/Matrix-Resurrected.ttf) fonts are published in [Rezmason/matrix](https://github.com/Rezmason/matrix) (MIT, © Rezmason 2018), which recreate the glyphs from the films. Thanks to Rezmason for making them available. See [font provenance](../Resources/Fonts/README.md) and the [included license](../Resources/Fonts/LICENSE.txt).
 
