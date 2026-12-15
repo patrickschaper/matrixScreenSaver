@@ -1008,10 +1008,20 @@ private func rainGlyphOptionsTests() {
     }
     window.contentView!.layoutSubtreeIfNeeded()
     check(
-        (preview?.stringValue.count ?? 0) > 135
-            && descendants(of: rainTab.view!).compactMap { $0 as? NSControl }.allSatisfy {
-                rainTab.view!.bounds.contains($0.convert($0.bounds, to: rainTab.view!))
-            }, "large font repertoires remain a bounded sample without hiding Rain settings")
+        (preview?.stringValue.count ?? 0) > 135 && preview?.maximumNumberOfLines == 3
+            && preview?.bounds.height == 48,
+        "large font repertoires keep the glyph preview at three lines")
+    if let scroll = rainTab.view as? NSScrollView, let document = scroll.documentView {
+        let controls = descendants(of: document).compactMap { $0 as? NSControl }
+        check(
+            !controls.isEmpty
+                && controls.allSatisfy {
+                    document.bounds.contains($0.convert($0.bounds, to: document))
+                },
+            "all Rain settings remain inside the scrollable document with a large glyph sample")
+    } else {
+        check(false, "Rain glyph settings have a dedicated scroll viewport")
+    }
     tabs.selectTabViewItem(at: 0)
     buttons(in: window.contentView!).first { $0.title == "OK" }?.performClick(nil)
 }
