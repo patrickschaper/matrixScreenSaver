@@ -18,23 +18,29 @@ private func liveOptionsTests() {
     controls.first { $0.title == "Twinkling effect" }?.performClick(nil)
     options.twinkleEnabled = false
     check(updates == [options], "a checkbox applies immediately without rounding other settings")
+    let afterCheckbox = options
     let scanLines: NSSlider = stored("scanLinesSlider", in: controller)!
-    scanLines.doubleValue = 61
-    scanLines.sendAction(scanLines.action, to: scanLines.target)
-    options.scanLinesIntensity = 0.61
+    let scanLabel: NSTextField = stored("scanLinesValueLabel", in: controller)!
     let size: NSSlider = stored("characterSizeSlider", in: controller)!
-    size.intValue = 10
-    size.sendAction(size.action, to: size.target)
+    let sizeLabel: NSTextField = stored("characterSizeValueLabel", in: controller)!
+    moveOptionsSlider(scanLines, to: 42)
+    moveOptionsSlider(scanLines, to: 61)
+    moveOptionsSlider(size, to: 9)
+    moveOptionsSlider(size, to: 10)
+    moveOptionsSlider(size, to: 10)
+    options.scanLinesIntensity = 0.61
     options.characterWidth = 18
     options.characterHeight = 34
-    size.sendAction(size.action, to: size.target)
     check(
-        scanLines.isContinuous && size.isContinuous && updates.count == 3
-            && updates.last == options,
-        "sliders update during tracking and repeated size actions do not apply twice")
+        scanLines.isContinuous && size.isContinuous && scanLabel.stringValue == "61%"
+            && sizeLabel.stringValue == "18×34" && updates == [afterCheckbox],
+        "slider labels update immediately without applying intermediate values")
+    check(
+        eventually { updates.count >= 2 } && updates == [afterCheckbox, options],
+        "one settled update contains both final slider values")
     controls.first { $0.title == "Restore Defaults" }?.performClick(nil)
     check(
-        updates.count == 4 && updates.last == MatrixScreenSaverOptions(),
+        updates.count == 3 && updates.last == MatrixScreenSaverOptions(),
         "Restore Defaults writes the complete settings once")
     let ok = controls.first { $0.title == "OK" }
     check(
@@ -42,7 +48,7 @@ private func liveOptionsTests() {
             && !controls.contains { ["Apply", "Save", "Cancel"].contains($0.title) },
         "Options has a single default dismissal button")
     ok?.performClick(nil)
-    check(!window.isVisible && updates.count == 4, "OK only closes; it does not apply again")
+    check(!window.isVisible && updates.count == 3, "OK only closes; it does not apply again")
     window.orderOut(nil)
 
     let parent = NSWindow(
@@ -87,8 +93,213 @@ private func liveOptionsTests() {
     }
     sheet.cancelOperation(nil)
     check(
-        parent.attachedSheet == nil && result == .OK && updates.count == 4,
+        parent.attachedSheet == nil && result == .OK && updates.count == 3,
         "Escape dismisses an AppKit sheet without applying or reverting settings")
+}
+
+/// Sends the native action for a slider position without waiting for the run loop.
+private func moveOptionsSlider(_ slider: NSSlider, to position: Double) {
+    slider.doubleValue = position
+    slider.sendAction(slider.action, to: slider.target)
+}
+
+/// Exercises the debounce in tracking mode and with intervening non-slider changes.
+private func sliderDebounceTests() {
+    var updates: [MatrixScreenSaverOptions] = []
+    let controller = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+    let scanLines: NSSlider = stored("scanLinesSlider", in: controller)!
+    let size: NSSlider = stored("characterSizeSlider", in: controller)!
+    var options = MatrixScreenSaverOptions()
+    controller.prepare(using: options)
+
+    moveOptionsSlider(scanLines, to: 42)
+    let firstTimer: Timer? = stored("sliderEditTimer", in: controller)
+    moveOptionsSlider(scanLines, to: 61)
+    let latestTimer: Timer? = stored("sliderEditTimer", in: controller)
+    moveOptionsSlider(scanLines, to: 61.2)
+    let repeatedTimer: Timer? = stored("sliderEditTimer", in: controller)
+    check(
+        firstTimer?.isValid == false && latestTimer?.isValid == true
+            && latestTimer === repeatedTimer && updates.isEmpty,
+        "a new rounded slider value replaces the timer and a repeated value leaves it alone")
+    let trackingDeadline = Date(timeIntervalSinceNow: 1)
+    while updates.isEmpty && trackingDeadline.timeIntervalSinceNow > 0 {
+        if !RunLoop.main.run(mode: .eventTracking, before: trackingDeadline) { break }
+    }
+    options.scanLinesIntensity = 0.61
+    check(updates == [options], "settled slider edits apply in AppKit's event tracking mode")
+    let firstSettled = options
+    moveOptionsSlider(scanLines, to: 73)
+    options.scanLinesIntensity = 0.73
+    check(
+        eventually { updates.count >= 2 } && updates == [firstSettled, options],
+        "another drag in the same presentation applies after the first timer fires")
+
+    updates.removeAll()
+    options = MatrixScreenSaverOptions()
+    controller.prepare(using: options)
+    moveOptionsSlider(scanLines, to: 70)
+    moveOptionsSlider(size, to: 10)
+    moveOptionsSlider(scanLines, to: 25)
+    moveOptionsSlider(size, to: Double(MatrixScreenSaverOptions.defaultCharacterSizeIndex))
+    wait(0.35)
+    check(updates.isEmpty, "returning both sliders to their starting values does not apply")
+
+    options.scanLinesIntensity = 0.253
+    controller.prepare(using: options)
+    moveOptionsSlider(size, to: 9)
+    moveOptionsSlider(size, to: 10)
+    options.characterWidth = 18
+    options.characterHeight = 34
+    check(
+        eventually { !updates.isEmpty } && updates == [options],
+        "size changes preserve untouched scan line precision")
+
+    updates.removeAll()
+    options.characterWidth = 19
+    options.characterHeight = 35
+    options.frameRate = 25.123456789
+    controller.prepare(using: options)
+    moveOptionsSlider(scanLines, to: 61)
+    let twinkle: NSButton = stored("twinkleCheckbox", in: controller)!
+    twinkle.state = .off
+    twinkle.sendAction(twinkle.action, to: twinkle.target)
+    options.twinkleEnabled = false
+    let afterCheckbox = options
+    controller.updateLockScreenImage(enabled: false)
+    check(
+        updates == [afterCheckbox], "a checkbox applies immediately while a slider edit is pending")
+    options.scanLinesIntensity = 0.61
+    options.useMatrixImageForLockScreen = false
+    check(
+        eventually { updates.count >= 2 } && updates == [afterCheckbox, options],
+        "a pending slider edit preserves intervening changes and untouched custom values")
+}
+
+/// Verifies that closing delivers pending values and replacing the snapshot discards them.
+private func sliderLifecycleTests() {
+    let closeActions: [(name: String, close: (NSWindow) -> Void)] = [
+        (
+            "OK",
+            { window in
+                let ok = buttons(in: window.contentView!).first { $0.title == "OK" }!
+                ok.sendAction(ok.action, to: ok.target)
+            }
+        ),
+        (
+            "Escape on a sheet",
+            { sheet in
+                let parent = NSWindow(
+                    contentRect: sheet.frame, styleMask: [.titled], backing: .buffered, defer: false
+                )
+                parent.isReleasedWhenClosed = false
+                parent.orderFront(nil)
+                parent.beginSheet(sheet)
+                sheet.cancelOperation(nil)
+                check(parent.attachedSheet == nil, "Escape dismisses the sheet")
+                parent.close()
+            }
+        ),
+        ("native close button", { $0.performClose(nil) }),
+        ("programmatic close", { $0.close() }),
+    ]
+    for (name, close) in closeActions {
+        var updates: [MatrixScreenSaverOptions] = []
+        var closeCounts: [Int] = []
+        let controller = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+        controller.onClose = { closeCounts.append(updates.count) }
+        var expected = MatrixScreenSaverOptions()
+        controller.prepare(using: expected)
+        let window = controller.configureSheet()
+        if name != "Escape on a sheet" { window.orderFront(nil) }
+        let scanLines: NSSlider = stored("scanLinesSlider", in: controller)!
+        let size: NSSlider = stored("characterSizeSlider", in: controller)!
+        moveOptionsSlider(scanLines, to: 61)
+        moveOptionsSlider(size, to: 10)
+        check(updates.isEmpty, "slider values are pending before \(name)")
+        close(window)
+        expected.scanLinesIntensity = 0.61
+        expected.characterWidth = 18
+        expected.characterHeight = 34
+        check(updates == [expected] && closeCounts == [1], "\(name) applies once before onClose")
+        wait(0.35)
+        check(updates == [expected] && closeCounts == [1], "\(name) leaves no delayed callback")
+        withExtendedLifetime(controller) {}
+    }
+
+    var updates: [MatrixScreenSaverOptions] = []
+    let controller = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+    let size: NSSlider = stored("characterSizeSlider", in: controller)!
+    let scanLines: NSSlider = stored("scanLinesSlider", in: controller)!
+    let scanLabel: NSTextField = stored("scanLinesValueLabel", in: controller)!
+    let window = controller.configureSheet()
+    let restore = buttons(in: window.contentView!).first { $0.title == "Restore Defaults" }!
+    let defaults = MatrixScreenSaverOptions()
+    var nonDefaults = defaults
+    nonDefaults.scanLinesIntensity = 0.52
+    for initial in [nonDefaults, defaults] {
+        updates.removeAll()
+        controller.prepare(using: initial)
+        moveOptionsSlider(size, to: 10)
+        restore.sendAction(restore.action, to: restore.target)
+        let expected = initial == defaults ? [] : [defaults]
+        check(updates == expected, "Restore Defaults discards queued edits before applying")
+        wait(0.35)
+        check(updates == expected, "Restore Defaults leaves no delayed callback")
+    }
+
+    moveOptionsSlider(scanLines, to: 61)
+    controller.prepare(using: defaults)
+    wait(0.35)
+    check(
+        updates.isEmpty && scanLabel.stringValue == "25%",
+        "preparing the same snapshot clears edits")
+    moveOptionsSlider(scanLines, to: 61)
+    controller.prepare(using: nonDefaults)
+    wait(0.35)
+    check(
+        updates.isEmpty && scanLabel.stringValue == "52%", "preparing options clears pending edits")
+    moveOptionsSlider(size, to: 10)
+    nonDefaults.characterWidth = 18
+    nonDefaults.characterHeight = 34
+    check(
+        eventually { !updates.isEmpty } && updates == [nonDefaults],
+        "slider edits after preparation use the replacement snapshot")
+    window.close()
+    check(updates == [nonDefaults], "closing after a settled edit does not apply twice")
+}
+
+/// Exercises the renderer restart used by a size edit while a real saver sheet stays open.
+private func saverOptionsRestartTests() {
+    let frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+    let parent = NSWindow(
+        contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    parent.isReleasedWhenClosed = false
+    let saver = MatrixScreenSaverView(frame: frame, isPreview: true)!
+    parent.contentView = saver
+    parent.orderFront(nil)
+    defer {
+        saver.stopAnimation()
+        parent.close()
+    }
+    saver.startAnimation()
+    let sheet = saver.configureSheet!
+    let controller: MatrixScreenSaverOptionsSheetController? = stored(
+        "optionsSheetController", in: saver)
+    parent.beginSheet(sheet)
+    saver.stopAnimation()
+    saver.startAnimation()
+    check(
+        saver.isAnimating && parent.attachedSheet === sheet && controller != nil
+            && controller === stored("optionsSheetController", in: saver),
+        "a saver renderer restart keeps the open Options sheet connected")
+    sheet.cancelOperation(nil)
+    check(
+        parent.attachedSheet == nil
+            && stored(
+                "optionsSheetController", in: saver,
+                as: MatrixScreenSaverOptionsSheetController.self) == nil,
+        "dismissing clears the saver's options controller")
 }
 
 /// Replaces text through AppKit’s field editor, including normal edit notifications.
@@ -105,6 +316,9 @@ func replaceOptionsText(_ field: NSTextField, with text: String) -> Bool {
 /// Exercises the shared view and options controller through their hosting boundaries.
 func sharedSaverTests() {
     liveOptionsTests()
+    sliderDebounceTests()
+    sliderLifecycleTests()
+    saverOptionsRestartTests()
     optionsNoticeLayoutTests()
     narrowOptionsLayoutTests()
     glyphCacheTests()

@@ -398,6 +398,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private var editedField: NSTextField?
     /// Coalesces rapid typing before updating the renderer.
     private var textEditTimer: Timer?
+    /// Coalesces rapid movement across both sliders before updating the hosts.
+    private var sliderEditTimer: Timer?
+    /// The latest scan line edit, if it differs from the accepted intensity.
+    private var pendingScanLinesIntensity: Double?
+    /// The latest size edit, leaving custom saved dimensions alone until the slider is used.
+    private var pendingCharacterSize: (width: Int, height: Int)?
     /// Retains each numeric field’s original help while displaying a validation error.
     private var numericHelp: [NSTextField: (label: NSTextField, description: String)] = [:]
 
@@ -603,6 +609,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     /// Updates all controls from the supplied options snapshot.
     func prepare(using options: MatrixScreenSaverOptions) {
         discardTextEdit()
+        discardSliderEdits()
         appliedOptions = options.sanitized()
         let options = appliedOptions
         for field in numericHelp.keys { showNumericHelp(for: field) }
@@ -691,6 +698,42 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         onApply(options)
     }
 
+    /// Restarts the debounce only while there are slider edits to deliver.
+    private func scheduleSliderApply() {
+        sliderEditTimer?.invalidate()
+        sliderEditTimer = nil
+        guard pendingScanLinesIntensity != nil || pendingCharacterSize != nil else { return }
+        let timer = Timer(timeInterval: 0.2, repeats: false) { [weak self] _ in
+            self?.flushSliderEdits()
+        }
+        sliderEditTimer = timer
+        // A pause should preview the latest value even while AppKit is tracking a drag.
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Merges slider edits into the latest accepted snapshot before notifying the host once.
+    private func flushSliderEdits() {
+        let scanLinesIntensity = pendingScanLinesIntensity
+        let characterSize = pendingCharacterSize
+        discardSliderEdits()
+        guard scanLinesIntensity != nil || characterSize != nil else { return }
+        applyOptions {
+            if let scanLinesIntensity { $0.scanLinesIntensity = scanLinesIntensity }
+            if let characterSize {
+                $0.characterWidth = characterSize.width
+                $0.characterHeight = characterSize.height
+            }
+        }
+    }
+
+    /// Cancels slider delivery and clears both pending values.
+    private func discardSliderEdits() {
+        sliderEditTimer?.invalidate()
+        sliderEditTimer = nil
+        pendingScanLinesIntensity = nil
+        pendingCharacterSize = nil
+    }
+
     /// Dismisses the options after the active field has finished editing.
     @objc private func dismissOptions(_ sender: Any?) {
         finishTextEditing()
@@ -718,6 +761,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     /// Restores and applies the complete default snapshot in one update.
     @objc private func resetToDefaults(_ sender: Any?) {
         discardTextEdit()
+        discardSliderEdits()
         applyOptions { $0 = MatrixScreenSaverOptions() }
         prepare(using: appliedOptions)
     }
@@ -774,7 +818,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                 title: "General",
                 views: [
                     makeDescriptionLabel(
-                        "Changes apply immediately to the screen saver and animated wallpaper."),
+                        "Changes apply automatically to the screen saver and animated wallpaper."),
                     makeOptionsGroup(
                         title: "Rendering",
                         views: [
@@ -1552,11 +1596,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
-    /// Updates the overlay and its percentage label as the slider moves.
+    /// Updates the percentage label immediately and queues a distinct overlay intensity.
     @objc private func scanLinesSliderChanged(_ sender: NSSlider) {
         let percent = sender.doubleValue.rounded()
         scanLinesValueLabel.stringValue = "\(Int(percent))%"
-        applyOptions { $0.scanLinesIntensity = percent / 100 }
+        let intensity = percent / 100
+        let applied = appliedOptions.scanLinesIntensity
+        guard intensity != (pendingScanLinesIntensity ?? applied) else { return }
+        pendingScanLinesIntensity = intensity == applied ? nil : intensity
+        scheduleSliderApply()
     }
 
     /// Applies a change in the overlay’s direction.
@@ -1903,15 +1951,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
-    /// Applies each distinct grid size as the slider crosses a tick.
+    /// Updates the size label immediately and queues a distinct grid size.
     @objc private func characterSizeSliderChanged(_ sender: NSSlider) {
         let index = Int(sender.doubleValue.rounded())
         let pair = MatrixScreenSaverOptions.characterSizePairs[index]
         characterSizeValueLabel.stringValue = "\(pair.width)×\(pair.height)"
-        applyOptions {
-            $0.characterWidth = pair.width
-            $0.characterHeight = pair.height
-        }
+        let applied = (width: appliedOptions.characterWidth, height: appliedOptions.characterHeight)
+        guard pair != (pendingCharacterSize ?? applied) else { return }
+        pendingCharacterSize = pair == applied ? nil : pair
+        scheduleSliderApply()
     }
 
     /// Builds a top-aligned tab page with full-width sections so help text wraps within the page.
@@ -2075,12 +2123,13 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         finishClosing()
     }
 
-    /// Runs the one-time close callback shared by all dismissal paths.
+    /// Delivers pending sliders before the one-time close callback.
     private func finishClosing() {
         guard !didClose else {
             return
         }
         didClose = true
+        flushSliderEdits()
         onClose?()
     }
 
