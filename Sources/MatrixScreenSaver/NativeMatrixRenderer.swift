@@ -4,28 +4,28 @@ import Foundation
 
 /// Rain repertoires; film presets pair their original artwork with the matching bundled font.
 enum RainGlyphSet: String, CaseIterable {
-    /// Existing built-in or user-customized rain.
-    case `default`
-    /// Original trilogy glyph artwork.
-    case classic
     /// Expanded Matrix Resurrections glyph artwork.
     case resurrections
+    /// Original trilogy glyph artwork.
+    case classic
+    /// Existing configurable rain, stored under its original preference value.
+    case custom = "default"
 
     /// Display label in the Rain options radio group.
     var title: String {
         switch self {
-        case .default: return "Default"
-        case .classic: return "Classic"
         case .resurrections: return "Resurrections"
+        case .classic: return "Classic"
+        case .custom: return "Custom"
         }
     }
 
     /// Bundled font resource name, also used as the rain cache's font identity.
     var fontName: String? {
         switch self {
-        case .default: return nil
-        case .classic: return "Matrix-Code"
         case .resurrections: return "Matrix-Resurrected"
+        case .classic: return "Matrix-Code"
+        case .custom: return nil
         }
     }
 
@@ -33,12 +33,12 @@ enum RainGlyphSet: String, CaseIterable {
     /// Mapping provenance is recorded in Resources/Fonts/README.md; glyph order.txt is only approximate.
     var scalars: [UnicodeScalar]? {
         switch self {
-        case .default: return nil
+        case .resurrections:
+            return (0xE900...0xE986).compactMap(UnicodeScalar.init)
         case .classic:
             return Array(
                 "ホア3ウ セ¦:\"\u{E937}ミラリ╌ツテニハソ▪ー<>0|+*コシマムメモエヤキオカ7ケサスz152ヨタワ4ネヌナ98ヒ0".unicodeScalars)
-        case .resurrections:
-            return (0xE900...0xE986).compactMap(UnicodeScalar.init)
+        case .custom: return nil
         }
     }
 
@@ -83,8 +83,8 @@ final class NativeMatrixRenderer {
         var characters = ""
         /// Installed font families used for the rain glyphs. Empty keeps the built-in glyphs and system font.
         var rainFonts: [String] = []
-        /// Film presets override rendering without discarding the user's custom fonts or characters.
-        var rainGlyphSet: RainGlyphSet = .default
+        /// Selects the base repertoire and any matching film font.
+        var rainGlyphSet: RainGlyphSet = .custom
         var neoMessageName = ""
         var neoMessageLines: [String] = []
         /// When true the 10-second multi-screen sync delay is skipped so scenes
@@ -367,21 +367,20 @@ final class NativeMatrixRenderer {
     /// Builds the glyph tables for the selected rain fonts, skipping fonts that are not installed.
     /// - Parameters:
     ///   - fonts: Selected families, with duplicates ignored and at most eight used.
-    ///   - characters: Optional custom character restriction applied before sampling.
-    ///   - glyphSet: Film presets supply their complete repertoire instead of sampling the font.
+    ///   - characters: Optional repertoire for the Custom preset.
+    ///   - glyphSet: Film presets supply their bundled repertoire regardless of custom characters.
     /// - Returns: Disjoint private-use keys for every font, including shared characters.
     static func makeRainTables(
-        fonts: [String], characters: String = "", glyphSet: RainGlyphSet = .default
+        fonts: [String], characters: String = "", glyphSet: RainGlyphSet = .custom
     ) -> RainFontTables {
         var tables = RainFontTables()
         var seen = Set<String>()
         let names = fonts.filter { seen.insert($0).inserted }.prefix(8)
+        let presetScalars = glyphSet.scalars
         for (fontIndex, name) in names.enumerated() {
             var pool = [UnicodeScalar]()
-            for (index, source)
-                in (glyphSet.scalars ?? glyphEntries(forFont: name, characters: characters))
-                .enumerated()
-            {
+            let sources = presetScalars ?? glyphEntries(forFont: name, characters: characters)
+            for (index, source) in sources.enumerated() {
                 // Each font owns separate keys so shared glyphs cannot steal another font's weight.
                 let key = UnicodeScalar(
                     0xF0000 + fontIndex * RainFontTables.maximumGlyphsPerFont + index)!

@@ -1,5 +1,4 @@
 import AppKit
-import CoreText
 import ScreenSaver
 
 struct MatrixScreenSaverOptions: Equatable {
@@ -108,11 +107,14 @@ struct MatrixScreenSaverOptions: Equatable {
         "How long rain keeps starting new falling lines (1–9999 seconds) before it winds down. Default: 300 (5 minutes)."
     static let frameRateDescription = "Target frame rate in fps, 1–1000. Default: 25."
     static let errorRateDescription = "Character change rate factor. Default: 1.0."
-    static let charactersDescription = "Custom glyph set (e.g. ATGC). Empty = default."
+    /// Explains how to restore the current preset without changing settings.
+    static let charactersDescription = "Leave empty to use the selected glyph set."
     /// Help text shown under the Font picker.
-    static let rainFontsDescription = "Choose a font for the default glyph set."
-    /// Default selection: no fonts, which keeps the built-in glyphs and system font.
+    static let rainFontsDescription = "Choose a font for the Custom glyph set."
+    /// An empty font selection uses the system monospaced font for Custom.
     static let defaultRainFonts: [String] = []
+    /// Rain preset for new preferences and Restore Defaults.
+    static let defaultRainGlyphSet = RainGlyphSet.resurrections
     static let scanLinesDescription = "CRT scan line intensity (0–100%). Default: 25%."
 
     var neoMessageSceneEnabled = defaultNeoMessageSceneEnabled
@@ -141,7 +143,7 @@ struct MatrixScreenSaverOptions: Equatable {
     /// Zero or one selected font; the array format preserves existing saved preferences.
     var rainFonts = defaultRainFonts
     /// Bundled film glyphs or the existing configurable rain repertoire.
-    var rainGlyphSet: RainGlyphSet = .default
+    var rainGlyphSet = defaultRainGlyphSet
     var scanLinesIntensity = defaultScanLinesIntensity
     var scanLinesVertical = defaultScanLinesVertical
     /// Updates images of the current Matrix scene by default unless the user turns it off.
@@ -284,7 +286,7 @@ struct MatrixScreenSaverOptions: Equatable {
             Keys.errorRate: defaultErrorRate,
             Keys.characters: defaultCharacters,
             Keys.rainFonts: defaultRainFonts,
-            Keys.rainGlyphSet: RainGlyphSet.default.rawValue,
+            Keys.rainGlyphSet: defaultRainGlyphSet.rawValue,
             Keys.scanLinesIntensity: defaultScanLinesIntensity,
             Keys.scanLinesVertical: defaultScanLinesVertical,
             Keys.useMatrixImageForLockScreen: true,
@@ -317,7 +319,7 @@ struct MatrixScreenSaverOptions: Equatable {
             characters: defaults.string(forKey: Keys.characters) ?? defaultCharacters,
             rainFonts: (defaults.array(forKey: Keys.rainFonts) as? [String]) ?? defaultRainFonts,
             rainGlyphSet: RainGlyphSet(rawValue: defaults.string(forKey: Keys.rainGlyphSet) ?? "")
-                ?? .default,
+                ?? defaultRainGlyphSet,
             scanLinesIntensity: defaults.double(forKey: Keys.scanLinesIntensity),
             scanLinesVertical: defaults.bool(forKey: Keys.scanLinesVertical),
             useMatrixImageForLockScreen: defaults.object(forKey: Keys.useMatrixImageForLockScreen)
@@ -406,6 +408,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private let rootStack = NSStackView()
     /// Scrolls settings on smaller displays while keeping actions visible.
     private let optionsScrollView = NSScrollView()
+    /// Frame size of the full tab document before the viewport is capped to the display.
+    private static let optionsTabSize = NSSize(width: 640, height: 640)
     private var optionsHeight: NSLayoutConstraint?
     private let neoMessageSceneCheckbox = NSButton(
         checkboxWithTitle: "Show Neo message", target: nil, action: nil)
@@ -505,6 +509,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private let frameRateField = NSTextField(string: "")
     private let errorRateField = NSTextField(string: "")
     private let charactersField = NSTextField(string: "")
+    /// Clears the saved character override while the Custom preset is selected.
+    private let glyphResetButton = NSButton(title: "Reset", target: nil, action: nil)
     /// Pull-down listing installed fonts with one selected entry.
     private let rainFontsButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private let rainFontsResetButton = NSButton(title: "Reset", target: nil, action: nil)
@@ -514,15 +520,15 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     }
     /// Wrapping native text uses the same font fallback as the renderer.
     private let rainGlyphPreview = NSTextField(wrappingLabelWithString: "")
-    private var selectedRainGlyphSet: RainGlyphSet = .default
+    private var selectedRainGlyphSet = MatrixScreenSaverOptions.defaultRainGlyphSet
     /// Zero or one selected font, kept in the persisted array format.
-    private var selectedRainFonts: [String] = []
+    private var selectedRainFonts = MatrixScreenSaverOptions.defaultRainFonts
     private var didClose = false
 
     /// Creates native options UI with a host-owned apply action.
     ///
     /// - Parameters:
-    ///   - onApply: Receives validated options when the user chooses Save.
+    ///   - onApply: Receives validated options when the user chooses Apply or Save.
     init(onApply: @escaping (MatrixScreenSaverOptions) -> Void) {
         self.onApply = onApply
         window = NSWindow(
@@ -573,7 +579,6 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         selectedRainFonts = options.sanitized().rainFonts
         selectedRainGlyphSet = options.rainGlyphSet
         updateRainGlyphControls()
-        rebuildRainFontsMenu()
         updateSceneControls()
     }
 
@@ -609,18 +614,31 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         onScreenSaverAction?()
     }
 
-    /// Validates and applies the edited options.
+    /// Applies valid edits and leaves the options open for further changes.
     @objc private func apply(_ sender: Any?) {
+        commitOptions(closeAfterSaving: false)
+    }
+
+    /// Applies valid edits and dismisses the options.
+    @objc private func save(_ sender: Any?) {
+        commitOptions(closeAfterSaving: true)
+    }
+
+    /// Shares validation and persistence between both commit actions.
+    /// - Parameter closeAfterSaving: Whether to dismiss the options after a successful commit.
+    private func commitOptions(closeAfterSaving: Bool) {
         do {
             let options = try validatedOptions()
             onApply(options)
-            closeSheet(with: .OK)
+            if closeAfterSaving {
+                closeSheet(with: .OK)
+            }
         } catch {
             presentValidationAlert(message: error.localizedDescription)
         }
     }
 
-    /// Dismisses the sheet without persisting any changes.
+    /// Dismisses the sheet, discarding changes since the last Apply or Save.
     @objc private func cancel(_ sender: Any?) {
         closeSheet(with: .cancel)
     }
@@ -693,7 +711,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         installationBanner.addArrangedSubview(installationMessage)
         installationBanner.addArrangedSubview(installScreenSaverButton)
         rootStack.addArrangedSubview(installationBanner)
-        installationBanner.widthAnchor.constraint(equalToConstant: 640).isActive = true
+        installationBanner.widthAnchor.constraint(equalToConstant: Self.optionsTabSize.width)
+            .isActive = true
 
         let aboutButton = NSButton(
             title: "About the project", target: self, action: #selector(openRepository(_:)))
@@ -702,9 +721,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         aboutButton.contentTintColor = .linkColor
         aboutButton.font = .systemFont(ofSize: 13)
 
-        // Tab pages lay out during insertion, before Auto Layout sizes the tab view.
-        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 640, height: 620))
-        tabs.translatesAutoresizingMaskIntoConstraints = false
+        // NSScrollView scrolls the document frame, which is larger than NSTabView's alignment rect.
+        let tabs = NSTabView(frame: NSRect(origin: .zero, size: Self.optionsTabSize))
         tabs.addTabViewItem(
             makeOptionsTab(
                 title: "General",
@@ -758,6 +776,13 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                         title: "2. Custom commands", views: [makeCustomShellCommandsSection()]),
                     makeOptionsGroup(title: "3. Trace program", views: [numberSceneCheckbox]),
                 ]))
+        glyphResetButton.target = self
+        glyphResetButton.action = #selector(resetRainCharacters(_:))
+        glyphResetButton.bezelStyle = .rounded
+        glyphResetButton.controlSize = .small
+        glyphResetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        glyphResetButton.setAccessibilityLabel("Reset custom glyphs")
+        glyphResetButton.toolTip = "Restore the selected glyph set"
         tabs.addTabViewItem(
             makeOptionsTab(
                 title: "Rain",
@@ -770,7 +795,8 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                             makeRainFontsSection(),
                             makeTextSection(
                                 title: "Custom glyphs", field: charactersField,
-                                description: "Leave empty to use the selected font’s character set."
+                                description: MatrixScreenSaverOptions.charactersDescription,
+                                trailingButton: glyphResetButton
                             ),
                         ]),
                     makeOptionsGroup(
@@ -800,17 +826,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         optionsScrollView.scrollerStyle = .overlay
         optionsScrollView.documentView = tabs
         rootStack.addArrangedSubview(optionsScrollView)
-        optionsHeight = optionsScrollView.heightAnchor.constraint(equalToConstant: 620)
+        optionsHeight = optionsScrollView.heightAnchor.constraint(
+            equalToConstant: Self.optionsTabSize.height)
         optionsHeight?.isActive = true
 
         let groupWidth = -(rootStack.edgeInsets.left + rootStack.edgeInsets.right)
         // Reserve space for the longest page so every setting stays visible when switching tabs.
         NSLayoutConstraint.activate([
-            tabs.widthAnchor.constraint(equalToConstant: 640),
-            tabs.heightAnchor.constraint(equalToConstant: 620),
             optionsScrollView.widthAnchor.constraint(
                 equalTo: rootStack.widthAnchor, constant: groupWidth),
-            optionsScrollView.widthAnchor.constraint(equalToConstant: 640),
+            optionsScrollView.widthAnchor.constraint(equalToConstant: Self.optionsTabSize.width),
         ])
 
         let buttons = NSStackView()
@@ -822,16 +847,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         let resetButton = NSButton(
             title: "Restore Defaults", target: self, action: #selector(resetToDefaults(_:)))
         let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel(_:)))
-        let okButton = NSButton(title: "Save", target: self, action: #selector(apply(_:)))
-        okButton.keyEquivalent = "\r"
+        let applyButton = NSButton(title: "Apply", target: self, action: #selector(apply(_:)))
+        let saveButton = NSButton(title: "Save", target: self, action: #selector(save(_:)))
+        saveButton.keyEquivalent = "\r"
         cancelButton.keyEquivalent = "\u{1b}"
-        okButton.bezelStyle = .rounded
-        cancelButton.bezelStyle = .rounded
         resetButton.bezelStyle = .rounded
-        okButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
-        buttons.addArrangedSubview(cancelButton)
-        buttons.addArrangedSubview(okButton)
+        for button in [cancelButton, applyButton, saveButton] {
+            button.bezelStyle = .rounded
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+            buttons.addArrangedSubview(button)
+        }
 
         let footer = NSStackView()
         footer.orientation = .horizontal
@@ -885,11 +910,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         information.alignment = .centerY
         information.spacing = 8
         rootStack.addArrangedSubview(information)
-        information.widthAnchor.constraint(equalTo: tabs.widthAnchor).isActive = true
+        information.widthAnchor.constraint(equalTo: optionsScrollView.widthAnchor).isActive = true
         let separator = NSBox()
         separator.boxType = .separator
         rootStack.addArrangedSubview(separator)
-        separator.widthAnchor.constraint(equalTo: tabs.widthAnchor).isActive = true
+        separator.widthAnchor.constraint(equalTo: optionsScrollView.widthAnchor).isActive = true
         rootStack.setCustomSpacing(10, after: information)
         rootStack.setCustomSpacing(12, after: separator)
         rootStack.addArrangedSubview(footer)
@@ -1532,7 +1557,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainGlyphPreview.heightAnchor.constraint(equalToConstant: 48).isActive = true
         rainGlyphPreview.setAccessibilityLabel("Rain glyph sample")
         let note = makeDescriptionLabel(
-            "Classic and Resurrections include their own font and glyphs. Choose Default to customize them below."
+            "Resurrections and Classic use their bundled fonts and glyphs. Choose Custom to edit them."
         )
         let stack = NSStackView(views: [heading, row, rainGlyphPreview, note])
         stack.orientation = .vertical
@@ -1542,24 +1567,39 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainGlyphPreview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         note.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         row.toolTip =
-            "Classic and Resurrections use their original bundled fonts. Default uses the settings below."
+            "Resurrections and Classic keep their original fonts. Custom uses the Font setting below."
         return stack
     }
 
+    /// Preserves pending glyph edits and starts Custom with the system font when switching presets.
     @objc private func rainGlyphSetChanged(_ sender: NSButton) {
-        selectedRainGlyphSet = RainGlyphSet.allCases[sender.tag]
+        charactersField.validateEditing()
+        let glyphSet = RainGlyphSet.allCases[sender.tag]
+        if glyphSet == .custom, selectedRainGlyphSet != .custom {
+            selectedRainFonts = MatrixScreenSaverOptions.defaultRainFonts
+        }
+        selectedRainGlyphSet = glyphSet
         updateRainGlyphControls()
     }
 
-    /// Film glyphs require their matching font, so custom settings remain saved but inactive.
+    /// Keeps custom font and glyph controls inactive while using a film preset.
     private func updateRainGlyphControls() {
         for (preset, radio) in zip(RainGlyphSet.allCases, rainGlyphRadios) {
             radio.state = preset == selectedRainGlyphSet ? .on : .off
         }
-        let customEnabled = selectedRainGlyphSet == .default
+        let customEnabled = selectedRainGlyphSet == .custom
         rainFontsButton.isEnabled = customEnabled
         rainFontsResetButton.isEnabled = customEnabled
         charactersField.isEnabled = customEnabled
+        glyphResetButton.isEnabled = customEnabled
+        rebuildRainFontsMenu()
+        updateRainGlyphPreview()
+    }
+
+    /// Clears the override so the preview returns to the selected preset's repertoire.
+    @objc private func resetRainCharacters(_ sender: Any?) {
+        charactersField.abortEditing()
+        charactersField.stringValue = ""
         updateRainGlyphPreview()
     }
 
@@ -1598,12 +1638,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         let resetButton = rainFontsResetButton
         resetButton.target = self
-        resetButton.action = #selector(clearRainFonts(_:))
+        resetButton.action = #selector(resetRainFont(_:))
         resetButton.bezelStyle = .rounded
         resetButton.controlSize = .small
         resetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        resetButton.setAccessibilityLabel("Reset font to system default")
-        resetButton.toolTip = "Use the default system font"
+        resetButton.setAccessibilityLabel("Reset font to default")
+        resetButton.toolTip = "Use System Mono Font"
         let row = NSStackView(views: [heading, rainFontsButton, resetButton])
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -1613,35 +1653,34 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return stack
     }
 
-    /// Rebuilds the full font menu with the current selection.
+    /// Shows the preset's bundled font or the saved Custom font in the picker.
     private func rebuildRainFontsMenu() {
         let menu = NSMenu()
-        let systemFont = NSFont.monospacedSystemFont(ofSize: 16, weight: .medium)
-        // Resolve the backing family instead of exposing the system alias or face weights.
-        let backingFont = CTFontCreateWithGraphicsFont(
-            CTFontCopyGraphicsFont(systemFont, nil), 16, nil, nil)
-        let defaultTitle = "Default - \(CTFontCopyFamilyName(backingFont))"
-        let summary = selectedRainFonts.first ?? defaultTitle
+        let systemTitle = "System Mono Font"
+        let activeFont = selectedRainGlyphSet.fontName ?? selectedRainFonts.first
+        let summary = activeFont ?? systemTitle
         menu.addItem(NSMenuItem(title: summary, action: nil, keyEquivalent: ""))
 
-        let defaultItem = NSMenuItem(
-            title: defaultTitle, action: #selector(clearRainFonts(_:)), keyEquivalent: "")
-        defaultItem.target = self
-        defaultItem.state = selectedRainFonts.isEmpty ? .on : .off
-        menu.addItem(defaultItem)
+        let systemItem = NSMenuItem(
+            title: systemTitle, action: #selector(selectRainFont(_:)), keyEquivalent: "")
+        systemItem.target = self
+        systemItem.state = activeFont == nil ? .on : .off
 
         let bundledFonts = RainGlyphSet.allCases.compactMap(\.fontName)
         let families = RainFontCatalog.families(alwaysInclude: selectedRainFonts).filter {
             !bundledFonts.contains($0)
         }
         for (index, group) in [bundledFonts, families].enumerated() {
-            if index == 1 { menu.addItem(.separator()) }
+            if index == 1 {
+                menu.addItem(systemItem)
+                menu.addItem(.separator())
+            }
             for family in group {
                 let item = NSMenuItem(
                     title: family, action: #selector(selectRainFont(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = family
-                item.state = selectedRainFonts.contains(family) ? .on : .off
+                item.state = activeFont == family ? .on : .off
                 menu.addItem(item)
             }
         }
@@ -1649,23 +1688,28 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rainFontsButton.selectItem(at: 0)
     }
 
-    /// Replaces the selected font without toggling an already selected font off.
+    /// Selects one font; the system font uses the existing empty selection.
     @objc private func selectRainFont(_ sender: NSMenuItem) {
-        guard let family = sender.representedObject as? String else { return }
-        selectedRainFonts = [family]
+        let family = sender.representedObject as? String
+        setSelectedRainFonts(family.map { [$0] } ?? [])
+    }
+
+    /// Restores the default font without changing the glyph set or custom characters.
+    @objc private func resetRainFont(_ sender: Any?) {
+        setSelectedRainFonts(MatrixScreenSaverOptions.defaultRainFonts)
+    }
+
+    /// Keeps the menu and glyph sample in sync with the selected font.
+    private func setSelectedRainFonts(_ fonts: [String]) {
+        selectedRainFonts = fonts
         rebuildRainFontsMenu()
         updateRainGlyphPreview()
     }
 
-    /// Clears the selection so the built-in glyphs and system font are used.
-    @objc private func clearRainFonts(_ sender: Any?) {
-        selectedRainFonts = []
-        rebuildRainFontsMenu()
-        updateRainGlyphPreview()
-    }
-
-    /// Builds a labeled text input row with its description.
-    private func makeTextSection(title: String, field: NSTextField, description: String) -> NSView {
+    /// Builds a labeled text input row with its description and optional action.
+    private func makeTextSection(
+        title: String, field: NSTextField, description: String, trailingButton: NSButton? = nil
+    ) -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1690,6 +1734,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         row.addArrangedSubview(label)
         row.addArrangedSubview(field)
+        if let trailingButton { row.addArrangedSubview(trailingButton) }
 
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(makeDescriptionLabel(description))
@@ -1793,7 +1838,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         item.label = title
         // Start at the real page size so NSTabView never lays the page out at its 20pt placeholder width,
         // which made the fixed-width rows report unsatisfiable constraints in the screen saver host.
-        let frame = NSRect(x: 0, y: 0, width: 640, height: 620)
+        let frame = NSRect(origin: .zero, size: Self.optionsTabSize)
         let contentView = NSView(frame: frame)
         item.view = contentView
         let stack = NSStackView(views: views)
@@ -1988,13 +2033,13 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         contentView.layoutSubtreeIfNeeded()
         // Keep Save/Cancel on screen; only the fixed-size tab document scrolls.
-        let currentHeight = optionsHeight?.constant ?? 620
+        let currentHeight = optionsHeight?.constant ?? Self.optionsTabSize.height
         let chromeHeight =
             window.frame.height - window.contentRect(forFrameRect: window.frame).height
         let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 1000
         let otherHeight = rootStack.fittingSize.height - currentHeight
         optionsHeight?.constant = min(
-            620, max(120, availableHeight - chromeHeight - otherHeight - 24))
+            Self.optionsTabSize.height, max(120, availableHeight - chromeHeight - otherHeight - 24))
         contentView.layoutSubtreeIfNeeded()
         let fittingSize = rootStack.fittingSize
         let contentSize = NSSize(

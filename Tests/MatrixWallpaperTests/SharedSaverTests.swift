@@ -155,9 +155,12 @@ func sharedSaverTests() {
         donationButton.map { $0.frame.width >= $0.intrinsicContentSize.width + 8 } == true,
         "options donation button leaves extra space between its icon and centered label")
     checkSceneOptions(controller, options: options)
-    let applyButton = buttons(in: controller.configureSheet().contentView!).first {
-        $0.title == "Save"
-    }
+    let window = controller.configureSheet()
+    var closeCount = 0
+    controller.onClose = { closeCount += 1 }
+    window.orderFront(nil)
+    let footerButtons = buttons(in: window.contentView!)
+    let applyButton = footerButtons.first { $0.title == "Apply" }
     check(applyButton != nil, "native options window exposes Apply")
     applyButton?.performClick(nil)
     let loaded = MatrixScreenSaverOptions.load(from: defaults)
@@ -175,6 +178,26 @@ func sharedSaverTests() {
     check(
         loaded.commandsShuffleSequence && loaded.rendererConfiguration().commandsShuffleSequence,
         "shuffled playback survives Apply, persistence and renderer configuration")
+    check(window.isVisible && closeCount == 0, "Apply leaves the Options window open")
+    let frameRate: NSTextField? = stored("frameRateField", in: controller)
+    frameRate?.stringValue = "invalid"
+    applyButton?.performClick(nil)
+    check(
+        window.attachedSheet != nil && closeCount == 0
+            && MatrixScreenSaverOptions.load(from: defaults).frameRate == 42,
+        "Apply shows validation errors without saving or closing Options")
+    if let alert = window.attachedSheet { window.endSheet(alert) }
+    frameRate?.stringValue = "48"
+    applyButton?.performClick(nil)
+    check(
+        MatrixScreenSaverOptions.load(from: defaults).frameRate == 48 && closeCount == 0,
+        "Apply can save another edit without closing Options")
+    frameRate?.stringValue = "60"
+    footerButtons.first { $0.title == "Cancel" }?.performClick(nil)
+    check(
+        !window.isVisible && closeCount == 1
+            && MatrixScreenSaverOptions.load(from: defaults).frameRate == 48,
+        "Cancel closes Options and preserves the last applied value")
     var cancelApplied = false
     let cancelController = MatrixScreenSaverOptionsSheetController { _ in cancelApplied = true }
     cancelController.prepare(using: options)
@@ -194,7 +217,7 @@ func sharedSaverTests() {
         "shared persistence retains option sanitization")
 
     var fontOptions = MatrixScreenSaverOptions()
-    check(fontOptions.rainFonts.isEmpty, "rain fonts default to none, keeping the built-in glyphs")
+    check(fontOptions.rainFonts.isEmpty, "Custom defaults to System Mono Font")
     fontOptions.rainFonts =
         ["  Matrix-Code ", "Matrix-Code", "", "Matrix-Resurrected"] + (1...10).map { "Font \($0)" }
     let cleanFonts = fontOptions.sanitized().rainFonts
@@ -331,6 +354,7 @@ private func rainFontResetTests() {
     var applied: MatrixScreenSaverOptions?
     let controller = MatrixScreenSaverOptionsSheetController { applied = $0 }
     var options = MatrixScreenSaverOptions()
+    options.rainGlyphSet = .custom
     options.rainFonts = ["Menlo", "Hiragino Sans"]
     options.characters = "ATGC"
     options.frameRate = 42
@@ -340,20 +364,24 @@ private func rainFontResetTests() {
     tabs.selectTabViewItem(tabs.tabViewItems.first { $0.label == "Rain" }!)
     window.contentView!.layoutSubtreeIfNeeded()
     let picker: NSPopUpButton? = stored("rainFontsButton", in: controller)
-    let reset = buttons(in: window.contentView!).first { $0.title == "Reset" }
-    let bundledNames = ["Matrix-Code", "Matrix-Resurrected"]
+    let reset: NSButton? = stored("rainFontsResetButton", in: controller)
+    let bundledNames = ["Matrix-Resurrected", "Matrix-Code"]
     let items = picker?.menu?.items ?? []
     check(
-        items.count > 4 && Array(items.dropFirst(2).prefix(2).map(\.title)) == bundledNames
+        items.count > 4
+            && Array(items.dropFirst().prefix(3).map(\.title)) == bundledNames + [
+                "System Mono Font"
+            ]
             && items[4].isSeparatorItem
             && bundledNames.allSatisfy { name in
                 items.filter { $0.representedObject as? String == name }.count == 1
             },
-        "bundled fonts appear once directly after Default and before the divider")
+        "the font menu starts with the two bundled fonts followed by System Mono Font")
+    buttons(in: window.contentView!).first { $0.title == "Custom" }?.performClick(nil)
     check(
         reset?.controlSize == .small && picker?.title == "Menlo"
             && picker?.menu?.items.filter { $0.state == .on }.count == 1,
-        "font picker exposes a small reset button beside a custom selection")
+        "opening Options on Custom and reselecting it preserve the saved font")
     for _ in 0..<2 {
         if let menu = picker?.menu,
             let index = menu.items.firstIndex(where: {
@@ -369,6 +397,14 @@ private func rainFontResetTests() {
             "choosing a font replaces the previous selection and selecting it again keeps it selected"
         )
     }
+    if let menu = picker?.menu,
+        let system = menu.items.firstIndex(where: { $0.title == "System Mono Font" })
+    {
+        menu.performActionForItem(at: system)
+    }
+    check(
+        picker?.title == "System Mono Font" && picker?.menu?.items[3].state == .on,
+        "System Mono Font is selectable independently from Reset")
     for name in bundledNames {
         if let menu = picker?.menu,
             let index = menu.items.firstIndex(where: { $0.representedObject as? String == name })
@@ -381,15 +417,21 @@ private func rainFontResetTests() {
     }
     reset?.performClick(nil)
     check(
-        picker?.title.hasPrefix("Default - ") == true && picker?.menu?.items[1].state == .on
-            && picker?.menu?.items.filter { $0.representedObject is String }.allSatisfy {
-                $0.state == .off
-            } == true,
-        "font reset restores the system-font summary and clears custom-font checkmarks")
-    buttons(in: window.contentView!).first { $0.title == "Save" }?.performClick(nil)
+        picker?.title == "System Mono Font" && picker?.menu?.items[3].state == .on
+            && picker?.menu?.items.filter { $0.state == .on }.count == 1,
+        "font reset selects System Mono Font")
+    window.orderFront(nil)
+    let actionButtons = buttons(in: window.contentView!)
+    actionButtons.first { $0.title == "Apply" }?.performClick(nil)
+    check(window.isVisible, "Apply leaves the window open for Save")
+    let frameRate: NSTextField? = stored("frameRateField", in: controller)
+    frameRate?.stringValue = "48"
+    actionButtons.first { $0.title == "Save" }?.performClick(nil)
     check(
-        applied?.rainFonts.isEmpty == true && applied?.characters == "ATGC"
-            && applied?.frameRate == 42,
+        !window.isVisible && applied?.frameRate == 48, "Save commits newer edits and closes Options"
+    )
+    check(
+        applied?.rainFonts.isEmpty == true && applied?.characters == "ATGC",
         "font reset applies the default font without changing other options")
 }
 
@@ -402,13 +444,25 @@ private func rainGlyphOptionsTests() {
         defaults.synchronize()
     }
     MatrixScreenSaverOptions.registerDefaults(in: defaults)
+    let fresh = MatrixScreenSaverOptions.load(from: defaults)
     check(
-        MatrixScreenSaverOptions.load(from: defaults).rainGlyphSet == .default,
-        "existing installations keep the default glyph set")
+        fresh.rainGlyphSet == .resurrections && fresh.rainFonts.isEmpty,
+        "fresh preferences load Resurrections and default Custom to System Mono Font")
+    let renderer = NativeMatrixRenderer()
+    renderer.updateConfiguration(fresh.rendererConfiguration())
+    check(
+        renderer.activeRainFonts == ["Matrix-Resurrected"] && renderer.rainGlyphs.count == 135,
+        "fresh preferences activate the bundled Resurrections font and glyphs")
     defaults.set("unknown-preset", forKey: "RainGlyphSet")
     check(
-        MatrixScreenSaverOptions.load(from: defaults).rainGlyphSet == .default,
-        "unknown persisted glyph sets safely use Default")
+        MatrixScreenSaverOptions.load(from: defaults).rainGlyphSet == .resurrections,
+        "unknown persisted glyph sets fall back to Resurrections")
+    defaults.set("default", forKey: "RainGlyphSet")
+    defaults.set([String](), forKey: "RainFonts")
+    let legacy = MatrixScreenSaverOptions.load(from: defaults)
+    check(
+        legacy.rainGlyphSet.title == "Custom" && legacy.rainFonts.isEmpty,
+        "the saved Default glyph set and system font are preserved as Custom")
     var options = MatrixScreenSaverOptions()
     options.characters = "ATGC"
     options.rainFonts = ["Menlo"]
@@ -421,6 +475,8 @@ private func rainGlyphOptionsTests() {
                 && loaded.characters == "ATGC" && loaded.rainFonts == ["Menlo"],
             "\(preset.title) persists and reaches the renderer without overwriting customization")
     }
+    options.rainGlyphSet = .resurrections
+    options.save(to: defaults)
     var applied: MatrixScreenSaverOptions?
     let controller = MatrixScreenSaverOptionsSheetController { applied = $0 }
     controller.prepare(using: options)
@@ -429,36 +485,70 @@ private func rainGlyphOptionsTests() {
     let rainTab = tabs.tabViewItems.first { $0.label == "Rain" }!
     tabs.selectTabViewItem(rainTab)
     let controls = buttons(in: rainTab.view!)
-    let radios = RainGlyphSet.allCases.compactMap { preset in
-        controls.first { $0.title == preset.title }
-    }
+    let radios = controls.filter {
+        ["Resurrections", "Classic", "Custom"].contains($0.title)
+    }.sorted { $0.frame.minX < $1.frame.minX }
+    check(
+        radios.map(\.title) == ["Resurrections", "Classic", "Custom"],
+        "Rain lays out Resurrections, Classic, and Custom in that order")
+    // Exercise each preset by title so a layout regression does not change preview expectations.
+    let systemFontName = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium).fontName
+    let systemGlyphCount = NativeMatrixRenderer().rainGlyphs.count
+    let presets = [
+        ("Resurrections", 135, "Matrix-Resurrected"), ("Classic", 57, "Matrix-Code"),
+        ("Custom", systemGlyphCount, systemFontName),
+    ]
     let picker: NSPopUpButton? = stored("rainFontsButton", in: controller)
     let characters: NSTextField? = stored("charactersField", in: controller)
-    let reset = controls.first { $0.title == "Reset" }
+    let fontReset: NSButton? = stored("rainFontsResetButton", in: controller)
+    let glyphReset = controls.first { $0.accessibilityLabel() == "Reset custom glyphs" }
     let preview: NSTextField? = stored("rainGlyphPreview", in: controller)
+    window.contentView!.layoutSubtreeIfNeeded()
     check(
-        radios.count == 3 && radios.last?.state == .on && picker?.isEnabled == false,
-        "Rain restores the saved Resurrections radio with custom font controls inactive")
+        glyphReset?.title == "Reset" && glyphReset?.superview === characters?.superview
+            && (glyphReset?.frame.minX ?? 0) > (characters?.frame.maxX ?? 0),
+        "the glyph Reset button sits after the custom glyphs field")
+    check(
+        radios.first { $0.title == "Resurrections" }?.state == .on && picker?.isEnabled == false
+            && picker?.title == "Matrix-Resurrected",
+        "Rain restores Resurrections and displays its bundled font in the disabled picker")
     guard radios.count == 3 else { return }
-    for (index, radio) in radios.enumerated() {
+    for (title, expectedCount, expectedFont) in presets {
+        guard let radio = radios.first(where: { $0.title == title }) else { continue }
+        characters?.stringValue = "ATGC"
         radio.performClick(nil)
         check(
-            radios.enumerated().allSatisfy {
-                $0.element.state == ($0.offset == index ? .on : .off)
-            },
+            radios.allSatisfy { $0.state == ($0 === radio ? .on : .off) },
             "\(radio.title) is mutually exclusive with the other glyph presets")
+        let custom = title == "Custom"
         check(
-            picker?.isEnabled == (index == 0) && characters?.isEnabled == (index == 0)
-                && reset?.isEnabled == (index == 0),
-            "\(radio.title) enables custom settings only for Default")
-        let expectedCount = [4, 57, 135][index]
+            picker?.isEnabled == custom && fontReset?.isEnabled == custom,
+            "\(radio.title) enables font controls only for Custom")
+        let expectedMenuTitle = custom ? "System Mono Font" : expectedFont
+        check(
+            picker?.title == expectedMenuTitle
+                && picker?.menu?.items.filter { $0.state == .on }.map(\.title) == [
+                    expectedMenuTitle
+                ],
+            "Switching to \(radio.title) shows its active font in the picker")
+        check(
+            characters?.isEnabled == custom && glyphReset?.isEnabled == custom,
+            "\(radio.title) enables the custom glyphs field and Reset only for Custom")
+        if custom {
+            check(
+                Set(preview?.stringValue.unicodeScalars ?? "".unicodeScalars)
+                    == Set("ATGC".unicodeScalars),
+                "Custom previews the saved custom glyphs")
+            glyphReset?.performClick(nil)
+            check(
+                characters?.stringValue.isEmpty == true && radio.state == .on,
+                "Reset clears the custom glyphs and keeps Custom selected")
+        }
         check(
             preview?.stringValue.unicodeScalars.count == expectedCount
                 && preview?.drawsBackground == true && preview?.backgroundColor == .black
                 && preview?.textColor == .green,
             "\(radio.title) previews every active glyph in green on black")
-        let expectedFont =
-            index == 0 ? "Menlo-Regular" : ["Matrix-Code", "Matrix-Resurrected"][index - 1]
         check(
             preview?.font?.fontName == expectedFont,
             "\(radio.title) preview uses its current rendering font")
@@ -469,16 +559,43 @@ private func rainGlyphOptionsTests() {
             && descendants(of: rainTab.view!).compactMap { $0 as? NSControl }.allSatisfy {
                 rainTab.view!.bounds.contains($0.convert($0.bounds, to: rainTab.view!))
             }, "film glyph samples and all Rain settings fit without scrolling")
-    buttons(in: window.contentView!).first { $0.title == "Save" }?.performClick(nil)
+    controller.prepare(using: options)
+    let actions = buttons(in: window.contentView!)
+    let apply = actions.first { $0.title == "Apply" }
+    apply?.performClick(nil)
+    check(
+        applied?.rainGlyphSet == .resurrections && applied?.characters == "ATGC",
+        "Apply preserves custom glyphs while a film preset is selected")
+    radios.first { $0.title == "Custom" }?.performClick(nil)
+    glyphReset?.performClick(nil)
+    apply?.performClick(nil)
+    check(
+        applied?.rainGlyphSet == .custom && applied?.characters.isEmpty == true
+            && applied?.rainFonts.isEmpty == true,
+        "Apply saves System Mono Font and the cleared glyph override for Custom")
+    window.orderFront(nil)
+    if let characters, window.makeFirstResponder(characters),
+        let editor = characters.currentEditor()
+    {
+        editor.string = "XYZ"
+        radios.first { $0.title == "Classic" }?.performClick(nil)
+        radios.first { $0.title == "Custom" }?.performClick(nil)
+        check(characters.stringValue == "XYZ", "switching presets keeps in-progress glyph edits")
+    } else {
+        check(false, "the custom glyphs field receives editing focus")
+    }
+    controller.prepare(using: options)
+    actions.first { $0.title == "Save" }?.performClick(nil)
     check(
         applied?.rainGlyphSet == .resurrections && applied?.rainFonts == ["Menlo"]
             && applied?.characters == "ATGC",
-        "accepting a film preset keeps custom fonts and characters for switching back")
-    controller.prepare(using: applied!)
-    radios[0].performClick(nil)
+        "saving the selected film preset preserves the font and glyph preferences")
+    guard let applied else { return }
+    controller.prepare(using: applied)
+    radios.first { $0.title == "Custom" }?.performClick(nil)
     check(
-        characters?.stringValue == "ATGC" && picker?.title.contains("Menlo") == true,
-        "switching back to Default restores editable custom settings")
+        characters?.stringValue == "ATGC" && picker?.title == "System Mono Font",
+        "switching from Resurrections to Custom selects System Mono Font and keeps custom glyphs")
     characters?.stringValue = "XYZ"
     controller.controlTextDidChange(
         Notification(name: NSControl.textDidChangeNotification, object: characters))
@@ -495,11 +612,11 @@ private func rainGlyphOptionsTests() {
     check(
         preview?.font?.familyName == "Hiragino Sans",
         "choosing another font refreshes the preview typeface")
-    reset?.performClick(nil)
+    fontReset?.performClick(nil)
     check(
         preview?.font?.fontName
-            == NSFont.monospacedSystemFont(ofSize: 16, weight: .medium).fontName,
-        "font Reset restores the system typeface in the preview")
+            == NSFont.monospacedSystemFont(ofSize: 12, weight: .medium).fontName,
+        "font Reset restores the system monospaced font in the preview")
     characters?.stringValue = ""
     controller.controlTextDidChange(
         Notification(name: NSControl.textDidChangeNotification, object: characters))
@@ -554,7 +671,7 @@ private func glyphCacheTests() {
     check(original === glyph("A"), "frame-rate changes preserve glyph rasters")
     // These checks exercise plain scalar keys, independent of the user's saved font selection.
     options.rainFonts = []
-    options.rainGlyphSet = .default
+    options.rainGlyphSet = .custom
     options.characters = "☃"
     view.applyWallpaperOptions(options)
     check(
@@ -653,6 +770,7 @@ private func glyphCacheTests() {
     } else {
         check(false, "wide selected-font glyphs fit inside the cell without cutting solid strokes")
     }
+    options.characters = ""
     for (preset, count) in [(RainGlyphSet.classic, 57), (.resurrections, 135)] {
         let previousRaster = glyph(rainKey)
         options.rainGlyphSet = preset
@@ -673,7 +791,8 @@ private func glyphCacheTests() {
             cached != nil && cached === glyph(rainKey) && cached === glyph(rainKey, bold: true),
             "\(preset.title) reuses cached artwork across unchanged options and font weights")
     }
-    options.rainGlyphSet = .default
+    options.rainGlyphSet = .custom
+    options.characters = "カ"
     view.applyWallpaperOptions(options)
     check(
         glyph(UnicodeScalar(0xF0001)!) == nil && glyph(rainKey) != nil,
@@ -685,6 +804,7 @@ private func glyphCacheTests() {
     capturedOptions.commands = ["printf '\\303\\251'"]
     capturedOptions.neoMessageSpeedFactor = 100
     capturedOptions.scanLinesIntensity = 0
+    capturedOptions.rainGlyphSet = .custom
     capturedOptions.rainFonts = ["Menlo"]
     let container = NSView(frame: view.frame)
     container.addSubview(view)
@@ -722,6 +842,15 @@ private func checkOptionsLayout(in window: NSWindow) {
     check(
         tabs.tabViewItems.map(\.label) == ["General", "Intro scenes", "Rain"],
         "command capture integrates into the current native tab structure")
+    let scroll = tabs.enclosingScrollView
+    check(
+        scroll.map { tabs.frame.width <= $0.contentSize.width } == true,
+        "the options viewport fits the full tab document width")
+    if let screen = window.screen ?? NSScreen.main, screen.visibleFrame.height >= 850 {
+        check(
+            scroll.map { tabs.frame.height <= $0.contentSize.height } == true,
+            "on a tall display the options viewport fits the full tab document without scrolling")
+    }
     let general = tabs.tabViewItems[0].view!
     let rain = tabs.tabViewItems[2].view!
     check(
@@ -735,6 +864,13 @@ private func checkOptionsLayout(in window: NSWindow) {
         "rain owns its font and custom glyph controls")
     let save = buttons(in: content).first { $0.title == "Save" }
     let cancel = buttons(in: content).first { $0.title == "Cancel" }
+    let apply = buttons(in: content).first { $0.title == "Apply" }
+    let actions = [cancel, apply, save].compactMap { $0 }
+    let actionFrames = actions.map { $0.convert($0.bounds, to: content) }
+    check(
+        actionFrames.count == 3 && actionFrames.allSatisfy { content.bounds.contains($0) }
+            && zip(actionFrames, actionFrames.dropFirst()).allSatisfy { $0.maxX <= $1.minX },
+        "Cancel, Apply, and Save fit next to each other in that order")
     check(
         save?.keyEquivalent == "\r" && cancel?.keyEquivalent == "\u{1b}",
         "Save and Cancel retain standard Return and Escape shortcuts")

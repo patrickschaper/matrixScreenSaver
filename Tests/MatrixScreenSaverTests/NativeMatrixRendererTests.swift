@@ -335,7 +335,7 @@ private func rainGlyphPresetTests() {
         ok(
             renderer.rainSourceByScalar.count == count
                 && renderer.activeRainFonts == [preset.fontName!],
-            "Rain presets: \(preset.rawValue) uses its complete bundled glyph set instead of custom characters"
+            "Rain presets: \(preset.title) uses its own font and glyphs while custom glyphs are saved"
         )
         let font = RainFontCatalog.font(named: preset.fontName!, size: 16)
         let loadedURL = font.flatMap { CTFontCopyAttribute($0, kCTFontURLAttribute) as? URL }
@@ -349,11 +349,11 @@ private func rainGlyphPresetTests() {
                 && sources.count == count && sources.allSatisfy { coverage?.contains($0) == true },
             "Rain presets: \(preset.rawValue) resolves every glyph from its bundled font")
     }
-    config.rainGlyphSet = .default
+    config.rainGlyphSet = .custom
     renderer.updateConfiguration(config)
     ok(
         renderer.activeRainFonts == ["Menlo"] && renderer.rainSourceByScalar == customSources,
-        "Rain presets: Default restores the custom font and character pool")
+        "Rain presets: Custom restores the selected font with the same custom characters")
 }
 
 /// Checks idle intro frames and cursor-only updates through the host's dirty-row contract.
