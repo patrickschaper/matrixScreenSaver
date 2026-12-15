@@ -142,6 +142,7 @@ final class MatrixScreenSaverView: ScreenSaverView {
     private let nativeRenderer = NativeMatrixRenderer()
     private var saverOptions = MatrixScreenSaverOptions()
     private var shouldReloadOptionsOnStart = true
+    /// Keeps the open Options sheet connected across renderer restarts, until dismissal.
     private var optionsSheetController: MatrixScreenSaverOptionsSheetController?
     private var hostWindowObservers: [NSObjectProtocol] = []
     private var screenSaverLifecycleObservers: [NSObjectProtocol] = []
@@ -696,7 +697,6 @@ final class MatrixScreenSaverView: ScreenSaverView {
         nativeSupplementalGlyphs.removeAll(keepingCapacity: false)
         nativeDiffuseColorsByLevel.removeAll(keepingCapacity: false)
         colorCache.removeAll(keepingCapacity: false)
-        optionsSheetController = nil
         hasLoggedFirstDraw = false
     }
 

@@ -23,9 +23,11 @@ func wallpaperAppTests() {
         at: selectionURL, saver: saverContents.deletingLastPathComponent())
     let installation = ScreenSaverInstallationController(
         directories: [saverDirectory], recordURL: nil, selectionURL: selectionURL)
+    var settings = MatrixScreenSaverView.loadSaverOptions()
     let host = WallpaperApp(
         defaults: defaults, screenSaverInstallation: installation,
-        stillWallpaper: isolatedStillWallpaperController())
+        stillWallpaper: isolatedStillWallpaperController(),
+        loadOptions: { settings }, saveOptions: { settings = $0 })
     host.applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
     defer {
@@ -433,8 +435,7 @@ private func wallpaperEditingShortcutTests(
     }
     let original = field.stringValue
     let wasEnabled = field.isEnabled
-    let scroll: NSScrollView? = stored("optionsScrollView", in: controller)
-    let tabs = scroll?.documentView as? NSTabView
+    let tabs: NSTabView? = stored("tabs", in: controller)
     let selectedTab = tabs?.selectedTabViewItem
     tabs?.selectTabViewItem(at: 1)
     defer {
