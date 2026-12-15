@@ -23,9 +23,11 @@ func wallpaperAppTests() {
         at: selectionURL, saver: saverContents.deletingLastPathComponent())
     let installation = ScreenSaverInstallationController(
         directories: [saverDirectory], recordURL: nil, selectionURL: selectionURL)
+    var settings = MatrixScreenSaverView.loadSaverOptions()
     let host = WallpaperApp(
         defaults: defaults, screenSaverInstallation: installation,
-        stillWallpaper: isolatedStillWallpaperController())
+        stillWallpaper: isolatedStillWallpaperController(),
+        loadOptions: { settings }, saveOptions: { settings = $0 })
     host.applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
     defer {

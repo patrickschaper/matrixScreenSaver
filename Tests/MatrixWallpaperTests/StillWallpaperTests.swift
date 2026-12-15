@@ -227,19 +227,27 @@ private func stillMenuTests() {
     check(
         checkbox.state == .off && checkbox.title == item.title,
         "General checkbox matches the menu label and saved state")
-    frameRate.stringValue = "43"
+    check(replaceOptionsText(frameRate, with: "43"), "frame rate can be edited in General")
     menu.performActionForItem(at: menu.index(of: item))
     check(
         options.useMatrixImageForLockScreen && item.state == .on && checkbox.state == .on,
         "menu opt-in persists and updates the already-open General checkbox")
     check(
-        frameRate.stringValue == "43",
-        "menu toggle preserves unrelated unsaved settings")
-    checkbox.state = .off
-    NSApp.sendAction(NSSelectorFromString("apply:"), to: controller, from: nil)
+        frameRate.currentEditor()?.string == "43" || frameRate.stringValue == "43",
+        "menu toggle preserves unrelated in-progress edits")
+    checkbox.performClick(nil)
+    controller.configureSheet().makeFirstResponder(nil)
+    let liveWindows: [DesktopWindow] = stored("windows", in: host) ?? []
     check(
         !options.useMatrixImageForLockScreen && item.state == .off && options.frameRate == 43,
-        "General Save updates the same persisted preference and menu checkmark")
+        "General changes update the persisted preference and menu checkmark live")
+    check(
+        !liveWindows.isEmpty
+            && liveWindows.allSatisfy {
+                guard let view = $0.contentView as? MatrixScreenSaverView else { return false }
+                return abs(view.animationTimeInterval - 1.0 / 43) < 0.0001
+            }, "frame-rate edits reach every running wallpaper view before closing General")
+    controller.configureSheet().performClose(nil)
 
     NSApp.sendAction(NSSelectorFromString("showOptions:"), to: host, from: nil)
     let reopened = stored(
@@ -248,8 +256,7 @@ private func stillMenuTests() {
     ).flatMap({ $0 })
     let reopenedCheckbox: NSButton? = reopened.flatMap { stored("lockScreenImageCheckbox", in: $0) }
     check(reopenedCheckbox?.state == .off, "reopened General options reads the shared saved value")
-    reopenedCheckbox?.state = .on
-    NSApp.sendAction(NSSelectorFromString("apply:"), to: reopened, from: nil)
+    reopenedCheckbox?.performClick(nil)
     check(
         options.useMatrixImageForLockScreen && item.state == .on,
         "General opt-in checks the menu item too")
@@ -487,12 +494,11 @@ private func automaticStillOptionsTests() {
     check(
         checkbox.state == .on && checkbox.title == "Use Matrix Image on Lock Screen",
         "General checkbox displays the default-on image policy")
-    checkbox.state = .off
+    checkbox.performClick(nil)
     NSApp.sendAction(NSSelectorFromString("resetToDefaults:"), to: controller, from: nil)
     check(checkbox.state == .on, "Restore Defaults enables image updates")
-    checkbox.state = .off
-    NSApp.sendAction(NSSelectorFromString("apply:"), to: controller, from: nil)
-    check(saved?.useMatrixImageForLockScreen == false, "Save reads the General opt-out checkbox")
+    checkbox.performClick(nil)
+    check(saved?.useMatrixImageForLockScreen == false, "the General checkbox applies opt-out live")
     saved?.save(to: defaults)
     check(
         !MatrixScreenSaverOptions.load(from: defaults).useMatrixImageForLockScreen,

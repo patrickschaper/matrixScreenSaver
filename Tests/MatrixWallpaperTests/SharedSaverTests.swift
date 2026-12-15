@@ -1,8 +1,78 @@
 import AppKit
 import ScreenSaver
 
+/// Verifies that a native control persists independently of the dismissal button.
+private func liveOptionsTests() {
+    var options = MatrixScreenSaverOptions()
+    options.characterWidth = 19
+    options.characterHeight = 35
+    options.frameRate = 25.123456789
+    var updates: [MatrixScreenSaverOptions] = []
+    let controller = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+    controller.prepare(using: options)
+    let window = controller.configureSheet()
+    window.orderFront(nil)
+    check(updates.isEmpty, "opening Options leaves saved settings alone")
+    let controls = buttons(in: window.contentView!)
+    controls.first { $0.title == "Twinkling effect" }?.performClick(nil)
+    options.twinkleEnabled = false
+    check(updates == [options], "a checkbox applies immediately without rounding other settings")
+    let scanLines: NSSlider = stored("scanLinesSlider", in: controller)!
+    scanLines.doubleValue = 61
+    scanLines.sendAction(scanLines.action, to: scanLines.target)
+    options.scanLinesIntensity = 0.61
+    let size: NSSlider = stored("characterSizeSlider", in: controller)!
+    size.intValue = 10
+    size.sendAction(size.action, to: size.target)
+    options.characterWidth = 18
+    options.characterHeight = 34
+    size.sendAction(size.action, to: size.target)
+    check(
+        scanLines.isContinuous && size.isContinuous && updates.count == 3
+            && updates.last == options,
+        "sliders update during tracking and repeated size actions do not apply twice")
+    controls.first { $0.title == "Restore Defaults" }?.performClick(nil)
+    check(
+        updates.count == 4 && updates.last == MatrixScreenSaverOptions(),
+        "Restore Defaults writes the complete settings once")
+    let ok = controls.first { $0.title == "OK" }
+    check(
+        ok != nil && window.defaultButtonCell === ok?.cell
+            && !controls.contains { ["Apply", "Save", "Cancel"].contains($0.title) },
+        "Options has a single default dismissal button")
+    ok?.performClick(nil)
+    check(!window.isVisible && updates.count == 4, "OK only closes; it does not apply again")
+    window.orderOut(nil)
+
+    let parent = NSWindow(
+        contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    parent.isReleasedWhenClosed = false
+    defer { parent.close() }
+    let sheetController = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+    sheetController.prepare(using: options)
+    let sheet = sheetController.configureSheet()
+    var result: NSApplication.ModalResponse?
+    parent.beginSheet(sheet) { result = $0 }
+    sheet.cancelOperation(nil)
+    check(
+        parent.attachedSheet == nil && result == .OK && updates.count == 4,
+        "Escape dismisses an AppKit sheet without applying or reverting settings")
+}
+
+/// Replaces text through AppKit’s field editor, including normal edit notifications.
+/// - Returns: Whether the field could be edited.
+@discardableResult
+func replaceOptionsText(_ field: NSTextField, with text: String) -> Bool {
+    if field.currentEditor() == nil { field.window?.makeFirstResponder(field) }
+    guard let editor = field.currentEditor() as? NSTextView else { return false }
+    editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+    editor.insertText(text, replacementRange: editor.selectedRange())
+    return true
+}
+
 /// Exercises the shared view and options controller through their hosting boundaries.
 func sharedSaverTests() {
+    liveOptionsTests()
     glyphCacheTests()
     rainFontResetTests()
     rainGlyphOptionsTests()
@@ -87,7 +157,7 @@ func sharedSaverTests() {
     firstWindow.close()
     secondWindow.close()
 
-    // Keep real saver preferences untouched while exercising persistence and the native Apply action.
+    // Keep real saver preferences untouched while exercising persistence and the live native options.
     let domain = "dev.patsch.MatrixWallpaper.tests.\(UUID().uuidString)"
     let defaults = ScreenSaverDefaults(forModuleWithName: domain)!
     defer {
@@ -120,10 +190,10 @@ func sharedSaverTests() {
     options.commandsShuffleSequence = true
     options.neoMessageSpeedFactor = 2
     options.cmdOutputHoldSeconds = 4.5
-    var applied = false
+    var writes = 0
     let controller = MatrixScreenSaverOptionsSheetController { edited in
         edited.save(to: defaults)
-        applied = true
+        writes += 1
     }
     controller.prepare(using: options)
     let shuffleRadio: NSButton? = stored("commandsShuffleRadio", in: controller)
@@ -138,6 +208,7 @@ func sharedSaverTests() {
     check(
         shuffleRadio?.state == .on && randomRadio?.state == .off && sequenceRadio?.state == .off,
         "shuffled playback is mutually exclusive with the existing modes")
+    let writesFromRadios = writes
     checkOptionsLayout(in: controller.configureSheet())
     check(
         buttons(in: controller.configureSheet().contentView!).first {
@@ -154,62 +225,60 @@ func sharedSaverTests() {
     check(
         donationButton.map { $0.frame.width >= $0.intrinsicContentSize.width + 8 } == true,
         "options donation button leaves extra space between its icon and centered label")
-    checkSceneOptions(controller, options: options)
+    let loaded = MatrixScreenSaverOptions.load(from: defaults)
+    check(
+        writesFromRadios == 2 && loaded.frameRate == 42
+            && loaded.neoMessageLines == ["Shared options"]
+            && !loaded.numberSceneEnabled && loaded.name == "Trinity",
+        "changing command mode persists immediately and preserves unrelated settings")
+    check(
+        loaded.cmdSceneEnabled && loaded.commands == options.commands
+            && !loaded.neoMessageSceneEnabled && loaded.commandsRunInSequence
+            && loaded.neoMessageSpeedFactor == 2
+            && loaded.rendererConfiguration().cmdOutputHoldSeconds == 4.5
+            && loaded.rendererConfiguration().commandsShuffleSequence,
+        "live scene settings survive persistence and reach the renderer configuration")
+    checkSceneOptions(
+        controller, options: options,
+        readOptions: {
+            MatrixScreenSaverOptions.load(from: defaults)
+        })
     let window = controller.configureSheet()
     var closeCount = 0
     controller.onClose = { closeCount += 1 }
-    window.orderFront(nil)
-    let footerButtons = buttons(in: window.contentView!)
-    let applyButton = footerButtons.first { $0.title == "Apply" }
-    check(applyButton != nil, "native options window exposes Apply")
-    applyButton?.performClick(nil)
-    let loaded = MatrixScreenSaverOptions.load(from: defaults)
+    window.makeKeyAndOrderFront(nil)
+    let controls = buttons(in: window.contentView!)
+    let frameRate: NSTextField = stored("frameRateField", in: controller)!
+    check(replaceOptionsText(frameRate, with: "48,5"), "frame rate accepts native field editing")
     check(
-        applied && loaded.frameRate == 42 && loaded.neoMessageLines == ["Shared options"]
-            && !loaded.numberSceneEnabled,
-        "native Apply validates and delivers options through the reusable callback")
+        eventually { MatrixScreenSaverOptions.load(from: defaults).frameRate == 48.5 }
+            && window.isVisible && closeCount == 0,
+        "valid numeric typing applies after a pause while Options stays open")
+    let beforeInvalid = writes
+    replaceOptionsText(frameRate, with: "60,")
+    wait(0.35)
+    check(writes == beforeInvalid, "an unfinished decimal does not apply while typing")
+    replaceOptionsText(frameRate, with: "invalid")
+    controls.first { $0.title == "Twinkling effect" }?.performClick(nil)
+    window.makeFirstResponder(nil)
     check(
-        loaded.name == "Trinity" && loaded.cmdSceneEnabled && loaded.commands == options.commands
-            && !loaded.neoMessageSceneEnabled && loaded.commandsRunInSequence
-            && loaded.neoMessageSpeedFactor == 2
-            && loaded.cmdOutputHoldSeconds == 4.5
-            && loaded.rendererConfiguration().cmdOutputHoldSeconds == 4.5,
-        "tabbed options preserve the Neo name and command settings through Apply and persistence")
+        writes == beforeInvalid + 1 && window.attachedSheet == nil
+            && frameRate.stringValue == "48.5"
+            && frameRate.accessibilityHelp()?.contains("1000") == true
+            && !MatrixScreenSaverOptions.load(from: defaults).twinkleEnabled,
+        "an invalid number restores the last valid value with inline help and does not block a toggle"
+    )
+    replaceOptionsText(frameRate, with: "60")
+    let beforeClosing = writes
+    controls.first { $0.title == "OK" }?.performClick(nil)
     check(
-        loaded.commandsShuffleSequence && loaded.rendererConfiguration().commandsShuffleSequence,
-        "shuffled playback survives Apply, persistence and renderer configuration")
-    check(window.isVisible && closeCount == 0, "Apply leaves the Options window open")
-    let frameRate: NSTextField? = stored("frameRateField", in: controller)
-    frameRate?.stringValue = "invalid"
-    applyButton?.performClick(nil)
-    check(
-        window.attachedSheet != nil && closeCount == 0
-            && MatrixScreenSaverOptions.load(from: defaults).frameRate == 42,
-        "Apply shows validation errors without saving or closing Options")
-    if let alert = window.attachedSheet { window.endSheet(alert) }
-    frameRate?.stringValue = "48"
-    applyButton?.performClick(nil)
-    check(
-        MatrixScreenSaverOptions.load(from: defaults).frameRate == 48 && closeCount == 0,
-        "Apply can save another edit without closing Options")
-    frameRate?.stringValue = "60"
-    footerButtons.first { $0.title == "Cancel" }?.performClick(nil)
-    check(
-        !window.isVisible && closeCount == 1
-            && MatrixScreenSaverOptions.load(from: defaults).frameRate == 48,
-        "Cancel closes Options and preserves the last applied value")
-    var cancelApplied = false
-    let cancelController = MatrixScreenSaverOptionsSheetController { _ in cancelApplied = true }
-    cancelController.prepare(using: options)
-    buttons(in: cancelController.configureSheet().contentView!).first {
-        $0.title == "Restore Defaults"
-    }!.performClick(nil)
-    buttons(in: cancelController.configureSheet().contentView!).first { $0.title == "Cancel" }!
-        .performClick(nil)
-    check(
-        !cancelApplied
-            && MatrixScreenSaverOptions.load(from: defaults).commands == options.commands,
-        "main Cancel discards edits without invoking persistence")
+        !window.isVisible && closeCount == 1 && writes == beforeClosing + 1
+            && MatrixScreenSaverOptions.load(from: defaults).frameRate == 60,
+        "OK closes and preserves the final edit without a duplicate write")
+    let reopened = MatrixScreenSaverOptionsSheetController { _ in }
+    reopened.prepare(using: MatrixScreenSaverOptions.load(from: defaults))
+    let savedFrameRate: NSTextField? = stored("frameRateField", in: reopened)
+    check(savedFrameRate?.stringValue == "60", "reopening Options shows the live saved value")
     options.frameRate = -10
     options.save(to: defaults)
     check(
@@ -420,22 +489,12 @@ private func rainFontResetTests() {
         picker?.title == "System Mono Font" && picker?.menu?.items[3].state == .on
             && picker?.menu?.items.filter { $0.state == .on }.count == 1,
         "font reset selects System Mono Font")
-    window.orderFront(nil)
-    let actionButtons = buttons(in: window.contentView!)
-    actionButtons.first { $0.title == "Apply" }?.performClick(nil)
-    check(window.isVisible, "Apply leaves the window open for Save")
-    let frameRate: NSTextField? = stored("frameRateField", in: controller)
-    frameRate?.stringValue = "48"
-    actionButtons.first { $0.title == "Save" }?.performClick(nil)
-    check(
-        !window.isVisible && applied?.frameRate == 48, "Save commits newer edits and closes Options"
-    )
     check(
         applied?.rainFonts.isEmpty == true && applied?.characters == "ATGC",
         "font reset applies the default font without changing other options")
 }
 
-/// Exercises preset persistence, exclusive radio selection, cancellation and retained customization.
+/// Exercises live preset persistence, exclusive radio selection and retained customization.
 private func rainGlyphOptionsTests() {
     let domain = "dev.patsch.MatrixWallpaper.glyph-tests.\(UUID().uuidString)"
     let defaults = ScreenSaverDefaults(forModuleWithName: domain)!
@@ -560,38 +619,29 @@ private func rainGlyphOptionsTests() {
                 rainTab.view!.bounds.contains($0.convert($0.bounds, to: rainTab.view!))
             }, "film glyph samples and all Rain settings fit without scrolling")
     controller.prepare(using: options)
-    let actions = buttons(in: window.contentView!)
-    let apply = actions.first { $0.title == "Apply" }
-    apply?.performClick(nil)
+    radios.first { $0.title == "Classic" }?.performClick(nil)
+    radios.first { $0.title == "Resurrections" }?.performClick(nil)
     check(
         applied?.rainGlyphSet == .resurrections && applied?.characters == "ATGC",
-        "Apply preserves custom glyphs while a film preset is selected")
+        "selecting a film preset preserves the custom font and glyphs")
     radios.first { $0.title == "Custom" }?.performClick(nil)
     glyphReset?.performClick(nil)
-    apply?.performClick(nil)
     check(
         applied?.rainGlyphSet == .custom && applied?.characters.isEmpty == true
             && applied?.rainFonts.isEmpty == true,
-        "Apply saves System Mono Font and the cleared glyph override for Custom")
+        "live glyph reset saves System Mono Font and the cleared override for Custom")
     window.orderFront(nil)
-    if let characters, window.makeFirstResponder(characters),
-        let editor = characters.currentEditor()
-    {
-        editor.string = "XYZ"
+    if let characters, replaceOptionsText(characters, with: "XYZ") {
         radios.first { $0.title == "Classic" }?.performClick(nil)
         radios.first { $0.title == "Custom" }?.performClick(nil)
-        check(characters.stringValue == "XYZ", "switching presets keeps in-progress glyph edits")
+        check(
+            characters.stringValue == "XYZ" && applied?.characters == "XYZ",
+            "switching presets applies and preserves in-progress glyph edits")
     } else {
         check(false, "the custom glyphs field receives editing focus")
     }
+
     controller.prepare(using: options)
-    actions.first { $0.title == "Save" }?.performClick(nil)
-    check(
-        applied?.rainGlyphSet == .resurrections && applied?.rainFonts == ["Menlo"]
-            && applied?.characters == "ATGC",
-        "saving the selected film preset preserves the font and glyph preferences")
-    guard let applied else { return }
-    controller.prepare(using: applied)
     radios.first { $0.title == "Custom" }?.performClick(nil)
     check(
         characters?.stringValue == "ATGC" && picker?.title == "System Mono Font",
@@ -633,19 +683,8 @@ private func rainGlyphOptionsTests() {
             && descendants(of: rainTab.view!).compactMap { $0 as? NSControl }.allSatisfy {
                 rainTab.view!.bounds.contains($0.convert($0.bounds, to: rainTab.view!))
             }, "large font repertoires remain a bounded sample without hiding Rain settings")
-    var cancelled = false
-    let cancelController = MatrixScreenSaverOptionsSheetController { _ in cancelled = true }
-    cancelController.prepare(using: options)
-    buttons(in: cancelController.configureSheet().contentView!).first {
-        $0.title == "Restore Defaults"
-    }?.performClick(nil)
-    let resetRadios: [NSButton] = stored("rainGlyphRadios", in: cancelController) ?? []
-    check(resetRadios.first?.state == .on, "Reset to defaults restores the default glyph set")
-    buttons(in: cancelController.configureSheet().contentView!).first { $0.title == "Cancel" }?
-        .performClick(nil)
-    check(
-        !cancelled && MatrixScreenSaverOptions.load(from: defaults).rainGlyphSet == .resurrections,
-        "Cancel does not persist a changed glyph preset")
+    tabs.selectTabViewItem(at: 0)
+    buttons(in: window.contentView!).first { $0.title == "OK" }?.performClick(nil)
 }
 
 /// Checks raster reuse through layout and option updates, retaining images to compare identity safely.
@@ -862,18 +901,18 @@ private func checkOptionsLayout(in window: NSWindow) {
             && descendants(of: rain).contains { $0.accessibilityLabel() == "Font" }
             && descendants(of: rain).contains { $0.accessibilityLabel() == "Custom glyphs" },
         "rain owns its font and custom glyph controls")
-    let save = buttons(in: content).first { $0.title == "Save" }
-    let cancel = buttons(in: content).first { $0.title == "Cancel" }
-    let apply = buttons(in: content).first { $0.title == "Apply" }
-    let actions = [cancel, apply, save].compactMap { $0 }
-    let actionFrames = actions.map { $0.convert($0.bounds, to: content) }
+    let ok = buttons(in: content).first { $0.title == "OK" }
     check(
-        actionFrames.count == 3 && actionFrames.allSatisfy { content.bounds.contains($0) }
-            && zip(actionFrames, actionFrames.dropFirst()).allSatisfy { $0.maxX <= $1.minX },
-        "Cancel, Apply, and Save fit next to each other in that order")
+        ok.map { content.bounds.contains($0.convert($0.bounds, to: content)) } == true
+            && window.defaultButtonCell === ok?.cell,
+        "OK fits in the dialog and uses the standard Return shortcut")
+    tabs.selectTabViewItem(at: 2)
+    content.layoutSubtreeIfNeeded()
+    let reset = buttons(in: content).first { $0.title == "Restore Defaults" }
     check(
-        save?.keyEquivalent == "\r" && cancel?.keyEquivalent == "\u{1b}",
-        "Save and Cancel retain standard Return and Escape shortcuts")
+        reset != nil && reset?.superview === ok?.superview
+            && (reset?.frame.maxX ?? .infinity) <= (ok?.frame.minX ?? 0),
+        "Restore Defaults stays in the footer to the left of OK on every tab")
     check(!window.styleMask.contains(.resizable), "options window has a fixed size")
     for item in tabs.tabViewItems {
         tabs.selectTabViewItem(item)
@@ -923,7 +962,8 @@ private func checkOptionsLayout(in window: NSWindow) {
 
 /// Exercises scene ownership and actions without reaching into controller storage.
 private func checkSceneOptions(
-    _ controller: MatrixScreenSaverOptionsSheetController, options: MatrixScreenSaverOptions
+    _ controller: MatrixScreenSaverOptionsSheetController, options: MatrixScreenSaverOptions,
+    readOptions: () -> MatrixScreenSaverOptions
 ) {
     let window = controller.configureSheet()
     let tabs = descendants(of: window.contentView!).compactMap { $0 as? NSTabView }.first!
@@ -1029,6 +1069,7 @@ private func checkSceneOptions(
                 moved && values().first == "printf added"
                     && values().dropFirst().first == "printf edited",
                 "dragging commands changes execution order and preserves edits")
+            check(readOptions().commands == options.commands, "command drafts do not apply")
             buttons(in: editor.contentView!).first { $0.title == "Cancel" }!.performClick(nil)
             customEdit.performClick(nil)
             check(
@@ -1044,8 +1085,9 @@ private func checkSceneOptions(
             buttons(in: editor.contentView!).first { $0.title == "OK" }!.performClick(nil)
             customEdit.performClick(nil)
             check(
-                values() == ["printf 'accepted & unchanged'"],
-                "command editor OK retains exact shell syntax until main acceptance")
+                values() == ["printf 'accepted & unchanged'"]
+                    && readOptions().commands == ["printf 'accepted & unchanged'"],
+                "command editor OK applies the accepted shell syntax immediately")
             for _ in 0...MatrixScreenSaverOptions.maxCommandCount { add.performClick(nil) }
             check(
                 table.numberOfRows == MatrixScreenSaverOptions.maxCommandCount && !add.isEnabled,
@@ -1071,7 +1113,8 @@ private func checkSceneOptions(
         check(false, "custom Edit opens a native editor sheet")
     }
     let originalSize = window.contentView!.bounds.size
-    buttons(in: window.contentView!).first { $0.title == "Restore Defaults" }!.performClick(nil)
+    buttons(in: window.contentView!).first { $0.title == "Restore Defaults" }?.performClick(nil)
+    check(readOptions() == MatrixScreenSaverOptions(), "Restore Defaults applies the full snapshot")
     check(
         window.contentView!.bounds.size == originalSize,
         "Restore Defaults preserves the fixed window size")
