@@ -435,8 +435,7 @@ private func wallpaperEditingShortcutTests(
     }
     let original = field.stringValue
     let wasEnabled = field.isEnabled
-    let scroll: NSScrollView? = stored("optionsScrollView", in: controller)
-    let tabs = scroll?.documentView as? NSTabView
+    let tabs: NSTabView? = stored("tabs", in: controller)
     let selectedTab = tabs?.selectedTabViewItem
     tabs?.selectTabViewItem(at: 1)
     defer {

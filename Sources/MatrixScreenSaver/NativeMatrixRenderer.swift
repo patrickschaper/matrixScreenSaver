@@ -76,6 +76,8 @@ final class NativeMatrixRenderer {
         var twinkleEnabled = true
         var diffuseEnabled = true
         var rainDensity = 1.0
+        /// Live movement multiplier for falling rain streams.
+        var rainFallSpeed = MatrixRendererLimits.defaultRainFallSpeed
         var rainRunForever = true
         var rainDurationSeconds = 300
         var frameRate = 25.0
@@ -111,6 +113,7 @@ final class NativeMatrixRenderer {
                 twinkleEnabled: twinkleEnabled,
                 diffuseEnabled: diffuseEnabled,
                 rainDensity: max(rainDensity, MatrixRendererLimits.minimumRainDensity),
+                rainFallSpeed: MatrixRendererLimits.sanitizedRainFallSpeed(rainFallSpeed),
                 rainRunForever: rainRunForever,
                 rainDurationSeconds: max(rainDurationSeconds, 1),
                 frameRate: min(
@@ -178,8 +181,10 @@ final class NativeMatrixRenderer {
     private struct RainThread {
         var x: Int
         var y: Int
-        var age: Int
-        var speed: Int
+        /// Accrued movement in legacy simulation steps, seeded with one interval for the first row.
+        var movementBudget: Double
+        /// The rounded, frame-rate-adjusted number of legacy steps required per row.
+        let stepInterval: Double
         var power: Double
         var decay: Int
     }
@@ -192,6 +197,9 @@ final class NativeMatrixRenderer {
     }
 
     private struct Layer {
+        /// Allows for roundoff from repeated fractional movement increments.
+        private static let movementTolerance = 1e-9
+
         var columns = 0
         var rows = 0
         var content: [LayerCell] = []
@@ -221,8 +229,12 @@ final class NativeMatrixRenderer {
             threads.append(thread)
         }
 
-        /// Advances each rain thread and stamps newly spawned glyphs into the layer.
-        mutating func stepThreads(now: Int, glyphProvider: () -> UnicodeScalar) {
+        /// Advances each rain thread and stamps glyphs into every row it reaches.
+        /// - Parameters:
+        ///   - now: Simulation step used as the new glyphs' birth time.
+        ///   - fallSpeed: Movement to accrue for each existing thread this step.
+        ///   - glyphProvider: Supplies a glyph for each stamped cell.
+        mutating func stepThreads(now: Int, fallSpeed: Double, glyphProvider: () -> UnicodeScalar) {
             var writeIndex = 0
             var readIndex = 0
             while readIndex < threads.count {
@@ -239,9 +251,15 @@ final class NativeMatrixRenderer {
 
             var index = 0
             while index < threads.count {
-                if threads[index].age % threads[index].speed == 0 {
-                    let x = threads[index].x % columns
-                    let y = threads[index].y % rows
+                if threads[index].y > 0 {
+                    threads[index].movementBudget += fallSpeed
+                }
+                let stepInterval = threads[index].stepInterval
+                while threads[index].y < rows
+                    && threads[index].movementBudget + Self.movementTolerance >= stepInterval
+                {
+                    let x = threads[index].x
+                    let y = threads[index].y
                     var cell = self[y, x]
                     cell.birth = now
                     cell.power = threads[index].power
@@ -249,9 +267,10 @@ final class NativeMatrixRenderer {
                     cell.flags = 0
                     cell.scalar = glyphProvider()
                     self[y, x] = cell
+                    threads[index].movementBudget =
+                        max(0, threads[index].movementBudget - stepInterval)
                     threads[index].y += 1
                 }
-                threads[index].age += 1
                 index += 1
             }
         }
@@ -823,15 +842,16 @@ final class NativeMatrixRenderer {
         now += 1
 
         // Lines continue falling and stamping regardless; only spawning is gated
-        layers[0].stepThreads(now: now, glyphProvider: randomGlyph)
+        let fallSpeed = configuration.rainFallSpeed
+        layers[0].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[0].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
-        layers[1].stepThreads(now: now, glyphProvider: randomGlyph)
+        layers[1].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[1].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
-        layers[2].stepThreads(now: now, glyphProvider: randomGlyph)
+        layers[2].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[2].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
@@ -1461,12 +1481,12 @@ final class NativeMatrixRenderer {
     /// Spawns a new falling thread on one of the renderer layers.
     private func addRandomThread() {
         let baseSpeed = Self.baseSpeedTable.randomElement(using: &rainRNG) ?? 6
-        let stepInterval = max(1, Int((Double(baseSpeed) * frameRateScale).rounded()))
+        let stepInterval = max(1, (Double(baseSpeed) * frameRateScale).rounded())
         let thread = RainThread(
             x: Int.random(in: 0..<columns, using: &rainRNG),
             y: 0,
-            age: 0,
-            speed: stepInterval,
+            movementBudget: stepInterval,
+            stepInterval: stepInterval,
             power: 2.0 / Double(baseSpeed),
             decay: decay
         )

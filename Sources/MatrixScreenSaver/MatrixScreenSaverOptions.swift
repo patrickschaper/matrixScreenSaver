@@ -21,6 +21,7 @@ struct MatrixScreenSaverOptions: Equatable {
         static let characterWidth = "CharacterWidth"
         static let characterHeight = "CharacterHeight"
         static let rainDensity = "RainDensity"
+        static let rainFallSpeed = "RainFallSpeed"
         static let rainRunForever = "RainRunForever"
         static let rainDurationSeconds = "RainDurationSeconds"
         static let frameRate = "FrameRate"
@@ -49,8 +50,10 @@ struct MatrixScreenSaverOptions: Equatable {
     static let defaultNumberSceneEnabled = true
     static let defaultTwinkleEnabled = true
     static let defaultDiffuseEnabled = true
-    static let defaultCharacterWidth = 16
-    static let defaultCharacterHeight = 30
+    /// Character cell width on fresh preferences or after restoring defaults.
+    static let defaultCharacterWidth = 11
+    /// Character cell height on fresh preferences or after restoring defaults.
+    static let defaultCharacterHeight = 21
     static let defaultRainDensity = 1.0
     static let defaultRainRunForever = true
     static let defaultRainDurationSeconds = 300
@@ -95,13 +98,18 @@ struct MatrixScreenSaverOptions: Equatable {
     static let numberSceneDescription = "Show the trace program intro. On by default."
     static let diffuseDescription = "On by default."
     static let twinkleDescription = "On by default."
-    static let characterSizeDescription = "Character cell size in pixels. Default: 16×30."
+    /// Describes the character size slider and its default.
+    static let characterSizeDescription =
+        "Character cell size in pixels. Default: \(defaultCharacterWidth)×\(defaultCharacterHeight)."
 
     static let characterSizePairs: [(width: Int, height: Int)] = [
         (8, 15), (9, 17), (10, 19), (11, 21), (12, 23), (13, 24), (14, 26), (15, 28), (16, 30),
         (17, 32), (18, 34), (19, 36), (20, 38), (21, 40), (22, 42), (23, 44), (24, 46),
     ]
-    static let defaultCharacterSizeIndex = 8
+    /// The existing slider preset matching the default dimensions.
+    static let defaultCharacterSizeIndex = characterSizePairs.firstIndex {
+        $0.width == defaultCharacterWidth && $0.height == defaultCharacterHeight
+    }!
     static let rainDensityDescription = "Rain density multiplier. Default: 1.0."
     static let rainDurationSecondsDescription =
         "How long rain keeps starting new falling lines (1–9999 seconds) before it winds down. Default: 300 (5 minutes)."
@@ -135,6 +143,8 @@ struct MatrixScreenSaverOptions: Equatable {
     var characterWidth = defaultCharacterWidth
     var characterHeight = defaultCharacterHeight
     var rainDensity = defaultRainDensity
+    /// Multiplier for falling stream movement, independent of rain density.
+    var rainFallSpeed = MatrixRendererLimits.defaultRainFallSpeed
     var rainRunForever = defaultRainRunForever
     var rainDurationSeconds = defaultRainDurationSeconds
     var frameRate = defaultFrameRate
@@ -182,6 +192,7 @@ struct MatrixScreenSaverOptions: Equatable {
             twinkleEnabled: twinkleEnabled,
             diffuseEnabled: diffuseEnabled,
             rainDensity: rainDensity,
+            rainFallSpeed: rainFallSpeed,
             rainRunForever: rainRunForever,
             rainDurationSeconds: rainDurationSeconds,
             frameRate: frameRate,
@@ -229,6 +240,7 @@ struct MatrixScreenSaverOptions: Equatable {
             characterWidth: max(characterWidth, Self.minimumCharacterWidth),
             characterHeight: max(characterHeight, Self.minimumCharacterHeight),
             rainDensity: max(rainDensity, Self.minimumRainDensity),
+            rainFallSpeed: MatrixRendererLimits.sanitizedRainFallSpeed(rainFallSpeed),
             rainRunForever: rainRunForever,
             rainDurationSeconds: min(
                 max(rainDurationSeconds, Self.minimumRainDurationSeconds),
@@ -280,6 +292,7 @@ struct MatrixScreenSaverOptions: Equatable {
             Keys.characterWidth: defaultCharacterWidth,
             Keys.characterHeight: defaultCharacterHeight,
             Keys.rainDensity: defaultRainDensity,
+            Keys.rainFallSpeed: MatrixRendererLimits.defaultRainFallSpeed,
             Keys.rainRunForever: defaultRainRunForever,
             Keys.rainDurationSeconds: defaultRainDurationSeconds,
             Keys.frameRate: defaultFrameRate,
@@ -309,9 +322,13 @@ struct MatrixScreenSaverOptions: Equatable {
             numberSceneEnabled: defaults.bool(forKey: Keys.numberSceneEnabled),
             twinkleEnabled: defaults.bool(forKey: Keys.twinkleEnabled),
             diffuseEnabled: defaults.bool(forKey: Keys.diffuseEnabled),
-            characterWidth: defaults.integer(forKey: Keys.characterWidth),
-            characterHeight: defaults.integer(forKey: Keys.characterHeight),
+            characterWidth: defaults.object(forKey: Keys.characterWidth) == nil
+                ? defaultCharacterWidth : defaults.integer(forKey: Keys.characterWidth),
+            characterHeight: defaults.object(forKey: Keys.characterHeight) == nil
+                ? defaultCharacterHeight : defaults.integer(forKey: Keys.characterHeight),
             rainDensity: defaults.double(forKey: Keys.rainDensity),
+            rainFallSpeed: defaults.object(forKey: Keys.rainFallSpeed) as? Double
+                ?? MatrixRendererLimits.defaultRainFallSpeed,
             rainRunForever: defaults.bool(forKey: Keys.rainRunForever),
             rainDurationSeconds: defaults.integer(forKey: Keys.rainDurationSeconds),
             frameRate: defaults.double(forKey: Keys.frameRate),
@@ -345,6 +362,7 @@ struct MatrixScreenSaverOptions: Equatable {
         defaults.set(options.characterWidth, forKey: Keys.characterWidth)
         defaults.set(options.characterHeight, forKey: Keys.characterHeight)
         defaults.set(options.rainDensity, forKey: Keys.rainDensity)
+        defaults.set(options.rainFallSpeed, forKey: Keys.rainFallSpeed)
         defaults.set(options.rainRunForever, forKey: Keys.rainRunForever)
         defaults.set(options.rainDurationSeconds, forKey: Keys.rainDurationSeconds)
         defaults.set(options.frameRate, forKey: Keys.frameRate)
@@ -361,7 +379,7 @@ struct MatrixScreenSaverOptions: Equatable {
 
 /// Presents live settings in the native screen saver sheet or wallpaper window.
 final class MatrixScreenSaverOptionsSheetController: NSObject,
-    NSTextFieldDelegate, NSWindowDelegate,
+    NSTextFieldDelegate, NSWindowDelegate, NSTabViewDelegate,
     NSTableViewDataSource, NSTableViewDelegate
 {
     /// Lets Escape dismiss the options just like the window’s close button.
@@ -413,6 +431,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                 \.rainDensity, .leastNonzeroMagnitude ... .infinity,
                 "Enter a positive rain density."
             ),
+            rainFallSpeedField: (
+                \.rainFallSpeed,
+                MatrixRendererLimits
+                    .minimumRainFallSpeed...MatrixRendererLimits.maximumRainFallSpeed,
+                "Enter a fall speed from 0.1 to 4."
+            ),
             frameRateField: (
                 \.frameRate, .leastNonzeroMagnitude...MatrixScreenSaverOptions.maximumFrameRate,
                 "Enter a frame rate greater than 0 and at most 1000."
@@ -435,11 +459,22 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
     private let window: NSWindow
     private let rootStack = NSStackView()
-    /// Scrolls settings on smaller displays while keeping actions visible.
-    private let optionsScrollView = NSScrollView()
-    /// Frame size of the full tab document before the viewport is capped to the display.
-    private static let optionsTabSize = NSSize(width: 640, height: 640)
-    private var optionsHeight: NSLayoutConstraint?
+    /// Keeps native tab selectors outside each page's scroll viewport.
+    private let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: normalTabWidth, height: 64))
+    /// Preferred width including native tab chrome, before accounting for narrow displays.
+    private static let normalTabWidth: CGFloat = 640
+    /// Inset from the native page viewport to the arranged controls.
+    private static let pagePadding: CGFloat = 16
+    /// Sizes the entire native tab frame, whose AppKit alignment rectangle is smaller.
+    private lazy var tabContainer = NSView(frame: tabs.frame)
+    private lazy var tabWidth = tabContainer.widthAnchor.constraint(
+        equalToConstant: Self.normalTabWidth)
+    private lazy var tabHeight = tabContainer.heightAnchor.constraint(
+        equalToConstant: tabs.frame.height)
+    private lazy var bannerWidth = installationBanner.widthAnchor.constraint(
+        equalToConstant: Self.normalTabWidth)
+    /// Prevents synchronous window notifications from starting another fit mid-resize.
+    private var isFittingWindow = false
     private let neoMessageSceneCheckbox = NSButton(
         checkboxWithTitle: "Show Neo message", target: nil, action: nil)
     private let neoMessageSpeedFactorField = NSTextField(string: "")
@@ -526,6 +561,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         return NSTextField(labelWithString: "\(pair.width)×\(pair.height)")
     }()
     private let rainDensityField = NSTextField(string: "")
+    private let rainFallSpeedField = NSTextField(string: "")
     private let rainRunForeverCheckbox = NSButton(
         checkboxWithTitle: "Run forever", target: nil, action: nil)
     private let rainDurationField = NSTextField(string: "")
@@ -594,6 +630,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         let pair = MatrixScreenSaverOptions.characterSizePairs[sizeIndex]
         characterSizeValueLabel.stringValue = "\(pair.width)×\(pair.height)"
         rainDensityField.stringValue = Self.format(options.rainDensity)
+        rainFallSpeedField.stringValue = Self.format(options.rainFallSpeed)
         rainRunForeverCheckbox.state = options.rainRunForever ? .on : .off
         rainDurationField.stringValue = Self.format(options.rainDurationSeconds)
         rainDurationField.isEnabled = !options.rainRunForever
@@ -603,6 +640,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         charactersField.stringValue = options.characters
         updateRainGlyphControls()
         updateSceneControls()
+        sizeWindowToFitContent()
     }
 
     /// Reflects an already persisted menu change without disturbing edits in progress.
@@ -625,12 +663,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     ///   - isEnabled: Whether an explicit click can start an operation; false while busy.
     func updateScreenSaverNotice(message: String?, actionTitle: String, isEnabled: Bool) {
         let hidden = onScreenSaverAction == nil || message == nil
-        let changedVisibility = installationBanner.isHidden != hidden
+        let text = message ?? ""
+        let changedText =
+            installationMessage.stringValue != text
+            || installScreenSaverButton.title != actionTitle
+        let refit = installationBanner.isHidden != hidden || (!hidden && changedText)
         installationBanner.isHidden = hidden
-        installationMessage.stringValue = message ?? ""
+        installationMessage.stringValue = text
         installScreenSaverButton.title = actionTitle
         installScreenSaverButton.isEnabled = isEnabled
-        if changedVisibility { sizeWindowToFitContent() }
+        if refit { sizeWindowToFitContent() }
     }
 
     /// Forwards an explicit install or select click to the wallpaper host without applying settings.
@@ -704,6 +746,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
         installationMessage.textColor = .secondaryLabelColor
+        installationMessage.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         installationBanner.orientation = .horizontal
         installationBanner.alignment = .centerY
         installationBanner.spacing = 12
@@ -717,8 +760,7 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         installationBanner.addArrangedSubview(installationMessage)
         installationBanner.addArrangedSubview(installScreenSaverButton)
         rootStack.addArrangedSubview(installationBanner)
-        installationBanner.widthAnchor.constraint(equalToConstant: Self.optionsTabSize.width)
-            .isActive = true
+        bannerWidth.isActive = true
 
         let aboutButton = NSButton(
             title: "About the project", target: self, action: #selector(openRepository(_:)))
@@ -727,8 +769,6 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         aboutButton.contentTintColor = .linkColor
         aboutButton.font = .systemFont(ofSize: 13)
 
-        // NSScrollView scrolls the document frame, which is larger than NSTabView's alignment rect.
-        let tabs = NSTabView(frame: NSRect(origin: .zero, size: Self.optionsTabSize))
         tabs.addTabViewItem(
             makeOptionsTab(
                 title: "General",
@@ -811,6 +851,9 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                             makeNumericSection(
                                 title: "Density", field: rainDensityField,
                                 description: "Number of falling streams. 1 is normal density."),
+                            makeNumericSection(
+                                title: "Fall speed", field: rainFallSpeedField,
+                                description: "Speed of falling streams. 1 is normal speed."),
                             makeRainDurationSection(),
                             makeNumericSection(
                                 title: "Change rate", field: errorRateField,
@@ -825,23 +868,14 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
                                 description: "Add a soft glow around falling characters.")
                         ]),
                 ]))
-        optionsScrollView.borderType = .noBorder
-        optionsScrollView.drawsBackground = false
-        optionsScrollView.hasVerticalScroller = true
-        optionsScrollView.autohidesScrollers = true
-        optionsScrollView.scrollerStyle = .overlay
-        optionsScrollView.documentView = tabs
-        rootStack.addArrangedSubview(optionsScrollView)
-        optionsHeight = optionsScrollView.heightAnchor.constraint(
-            equalToConstant: Self.optionsTabSize.height)
-        optionsHeight?.isActive = true
-
+        tabs.autoresizingMask = [.width, .height]
+        tabContainer.addSubview(tabs)
+        rootStack.addArrangedSubview(tabContainer)
         let groupWidth = -(rootStack.edgeInsets.left + rootStack.edgeInsets.right)
-        // Reserve space for the longest page so every setting stays visible when switching tabs.
         NSLayoutConstraint.activate([
-            optionsScrollView.widthAnchor.constraint(
+            tabContainer.widthAnchor.constraint(
                 equalTo: rootStack.widthAnchor, constant: groupWidth),
-            optionsScrollView.widthAnchor.constraint(equalToConstant: Self.optionsTabSize.width),
+            tabWidth, tabHeight,
         ])
 
         let okButton = NSButton(title: "OK", target: self, action: #selector(dismissOptions(_:)))
@@ -905,11 +939,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         information.alignment = .centerY
         information.spacing = 8
         rootStack.addArrangedSubview(information)
-        information.widthAnchor.constraint(equalTo: optionsScrollView.widthAnchor).isActive = true
+        information.widthAnchor.constraint(equalTo: tabContainer.widthAnchor).isActive = true
         let separator = NSBox()
         separator.boxType = .separator
         rootStack.addArrangedSubview(separator)
-        separator.widthAnchor.constraint(equalTo: optionsScrollView.widthAnchor).isActive = true
+        separator.widthAnchor.constraint(equalTo: tabContainer.widthAnchor).isActive = true
         rootStack.setCustomSpacing(10, after: information)
         rootStack.setCustomSpacing(12, after: separator)
         rootStack.addArrangedSubview(footer)
@@ -930,7 +964,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
             rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
 
-        sizeWindowToFitContent()
+        tabs.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        sizeWindowToFitContent(resetScroll: true)
     }
 
     /// Groups controls by scope, using native borders and a readable section heading.
@@ -1880,11 +1918,16 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     private func makeOptionsTab(title: String, views: [NSView]) -> NSTabViewItem {
         let item = NSTabViewItem(identifier: title)
         item.label = title
-        // Start at the real page size so NSTabView never lays the page out at its 20pt placeholder width,
-        // which made the fixed-width rows report unsatisfiable constraints in the screen saver host.
-        let frame = NSRect(origin: .zero, size: Self.optionsTabSize)
-        let contentView = NSView(frame: frame)
-        item.view = contentView
+        let scroll = NSScrollView(frame: tabs.contentRect)
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.setAccessibilityLabel("\(title) settings")
+        let contentView = NSView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        scroll.documentView = contentView
+        item.view = scroll
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1894,11 +1937,11 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
 
         contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(
-                lessThanOrEqualTo: contentView.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(
+                equalTo: contentView.leadingAnchor, constant: Self.pagePadding),
+            stack.trailingAnchor.constraint(
+                equalTo: contentView.trailingAnchor, constant: -Self.pagePadding),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Self.pagePadding),
         ])
         for view in views {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -1971,9 +2014,12 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
     /// Reuses the field’s help row so an invalid value never opens another dialog.
     private func showNumericHelp(for field: NSTextField, error: String? = nil) {
         guard let help = numericHelp[field] else { return }
-        help.label.stringValue = error ?? help.description
+        let text = error ?? help.description
+        let changed = help.label.stringValue != text
+        help.label.stringValue = text
         help.label.textColor = error == nil ? .secondaryLabelColor : .systemRed
-        field.setAccessibilityHelp(error ?? help.description)
+        field.setAccessibilityHelp(text)
+        if changed && field.window === window { sizeWindowToFitContent() }
     }
 
     /// Finishes the active AppKit editor before closing or disabling its control.
@@ -1990,6 +2036,31 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         let field = editedField
         editedField = nil
         field?.abortEditing()
+    }
+
+    /// Fits each newly selected tab and starts its viewport at the top.
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        sizeWindowToFitContent(resetScroll: true)
+    }
+
+    /// Uses the presenting display once the window or attached sheet is shown.
+    func windowDidBecomeKey(_ notification: Notification) {
+        sizeWindowToFitContent()
+    }
+
+    /// Refits when the window crosses to a different display.
+    func windowDidChangeScreen(_ notification: Notification) {
+        sizeWindowToFitContent()
+    }
+
+    /// Refits attached sheets when their parent moves the native sheet anchor.
+    func windowDidMove(_ notification: Notification) {
+        if window.sheetParent != nil { sizeWindowToFitContent() }
+    }
+
+    /// Keeps the viewport within the work area after display configuration changes.
+    @objc private func screenParametersChanged(_ notification: Notification) {
+        sizeWindowToFitContent()
     }
 
     /// Routes the native close button through the same dismissal path as OK.
@@ -2023,34 +2094,86 @@ final class MatrixScreenSaverOptionsSheetController: NSObject,
         "\(value)"
     }
 
-    /// Fits the fixed-size pages and action area without making the window user-resizable.
-    private func sizeWindowToFitContent() {
-        guard let contentView = window.contentView else {
-            return
-        }
+    /// Sizes the document to its contents and limits only the viewport to the available space.
+    /// - Parameter resetScroll: Whether selection changed and the page should start at its top leading edge.
+    private func sizeWindowToFitContent(resetScroll: Bool = false) {
+        guard !isFittingWindow, let content = window.contentView,
+            let scroll = tabs.selectedTabViewItem?.view as? NSScrollView,
+            let document = scroll.documentView, let stack = document.subviews.first as? NSStackView
+        else { return }
+        isFittingWindow = true
+        defer { isFittingWindow = false }
 
-        contentView.layoutSubtreeIfNeeded()
-        // Keep OK on screen; only the fixed-size tab document scrolls.
-        let currentHeight = optionsHeight?.constant ?? Self.optionsTabSize.height
-        let chromeHeight =
-            window.frame.height - window.contentRect(forFrameRect: window.frame).height
-        let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 1000
-        let otherHeight = rootStack.fittingSize.height - currentHeight
-        optionsHeight?.constant = min(
-            Self.optionsTabSize.height, max(120, availableHeight - chromeHeight - otherHeight - 24))
-        contentView.layoutSubtreeIfNeeded()
-        let fittingSize = rootStack.fittingSize
-        let contentSize = NSSize(
-            width: ceil(fittingSize.width),
-            height: ceil(fittingSize.height)
-        )
-        window.contentMinSize = contentSize
-        window.setContentSize(contentSize)
-        if optionsHeight?.constant != currentHeight, let document = optionsScrollView.documentView {
-            document.scroll(
-                NSPoint(
-                    x: 0, y: max(0, document.frame.height - optionsScrollView.contentSize.height)))
+        let visible = scroll.documentVisibleRect
+        let rightToLeft = document.userInterfaceLayoutDirection == .rightToLeft
+        let offsetFromLeading =
+            rightToLeft
+            ? document.bounds.maxX - visible.maxX : visible.minX - document.bounds.minX
+        let offsetFromTop = document.bounds.maxY - visible.maxY
+        let sheetParent = window.sheetParent
+        let screen = sheetParent?.screen ?? window.screen ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
+        let horizontalMargins = rootStack.edgeInsets.left + rootStack.edgeInsets.right
+        let availableWidth = (visibleFrame?.width ?? .infinity) - horizontalMargins
+        tabWidth.constant = min(Self.normalTabWidth, availableWidth)
+        bannerWidth.constant = tabWidth.constant
+        content.layoutSubtreeIfNeeded()
+
+        // Keep fixed rows usable at their fitting width without widening the window.
+        let tabRect = tabs.contentRect
+        let normalPageWidth = Self.normalTabWidth - (tabs.bounds.width - tabRect.width)
+        let minimumPageWidth = min(
+            normalPageWidth, ceil(stack.fittingSize.width + 2 * Self.pagePadding))
+        let documentWidth = max(scroll.contentSize.width, minimumPageWidth)
+        scroll.hasHorizontalScroller = documentWidth > scroll.contentSize.width
+        document.setFrameSize(NSSize(width: documentWidth, height: document.frame.height))
+        document.layoutSubtreeIfNeeded()
+        let documentHeight = ceil(stack.fittingSize.height + 2 * Self.pagePadding)
+        document.setFrameSize(NSSize(width: documentWidth, height: documentHeight))
+
+        let frame = window.frame
+        let currentContentSize = window.contentRect(forFrameRect: frame).size
+        let windowChrome = frame.height - currentContentSize.height
+        let tabChrome = tabs.bounds.height - tabRect.height
+        let fixedHeight =
+            rootStack.fittingSize.height - tabHeight.constant + tabChrome + windowChrome
+        var availableHeight = visibleFrame?.height ?? .infinity
+        if sheetParent != nil, let visibleFrame {
+            // AppKit grows attached sheets down from their parent's title bar.
+            availableHeight = min(availableHeight, frame.maxY - visibleFrame.minY)
         }
+        availableHeight -= fixedHeight
+        tabHeight.constant = min(documentHeight, max(1, floor(availableHeight))) + tabChrome
+        let fitting = rootStack.fittingSize
+        let size = NSSize(width: ceil(fitting.width), height: ceil(fitting.height))
+        if sheetParent != nil {
+            if size != currentContentSize { window.setContentSize(size) }
+        } else {
+            // Grow down from the existing title bar, then keep the window on its display.
+            let frameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+            var origin = NSPoint(x: frame.minX, y: frame.maxY - frameSize.height)
+            if let visibleFrame {
+                origin.x = max(
+                    visibleFrame.minX, min(origin.x, visibleFrame.maxX - frameSize.width))
+                origin.y = max(
+                    visibleFrame.minY, min(origin.y, visibleFrame.maxY - frameSize.height))
+            }
+            let fittedFrame = NSRect(origin: origin, size: frameSize)
+            if fittedFrame != frame { window.setFrame(fittedFrame, display: true) }
+        }
+        content.layoutSubtreeIfNeeded()
+
+        let leadingOffset = resetScroll ? 0 : max(0, offsetFromLeading)
+        let topOffset = resetScroll ? 0 : max(0, offsetFromTop)
+        let visibleLeft =
+            rightToLeft
+            ? document.bounds.maxX - scroll.contentSize.width - leadingOffset
+            : document.bounds.minX + leadingOffset
+        let visibleBottom = max(
+            document.bounds.minY, document.bounds.maxY - topOffset - scroll.contentSize.height)
+        let point = NSPoint(x: visibleLeft, y: visibleBottom)
+        scroll.contentView.scroll(to: document.convert(point, to: scroll.contentView))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private static let fourDigitFieldWidth: CGFloat = {

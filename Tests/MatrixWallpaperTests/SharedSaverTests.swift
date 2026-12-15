@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import ScreenSaver
 
 /// Verifies that a native control persists independently of the dismissal button.
@@ -47,12 +48,43 @@ private func liveOptionsTests() {
     let parent = NSWindow(
         contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: false)
     parent.isReleasedWhenClosed = false
+    parent.center()
+    parent.orderFront(nil)
     defer { parent.close() }
     let sheetController = MatrixScreenSaverOptionsSheetController { updates.append($0) }
     sheetController.prepare(using: options)
     let sheet = sheetController.configureSheet()
     var result: NSApplication.ModalResponse?
     parent.beginSheet(sheet) { result = $0 }
+    let sheetTabs = descendants(of: sheet.contentView!).compactMap { $0 as? NSTabView }.first!
+    let initialHeight = sheet.frame.height
+    let parentFrame = parent.frame
+    sheetTabs.selectTabViewItem(at: 2)
+    let rainHeight = sheet.frame.height
+    let rainViewport = sheetTabs.selectedTabViewItem?.view as? NSScrollView
+    let rainScrolls =
+        rainViewport.map { $0.contentSize.height < ($0.documentView?.bounds.height ?? 0) }
+        == true
+    sheetTabs.selectTabViewItem(at: 0)
+    check(
+        (rainHeight > initialHeight || rainHeight == initialHeight && rainScrolls)
+            && sheet.frame.height == initialHeight
+            && parent.attachedSheet === sheet && sheet.sheetParent === parent
+            && parent.frame == parentFrame && abs(sheet.frame.midX - parent.frame.midX) <= 1,
+        "choosing Rain grows and shrinks the attached sheet in place")
+    if let visible = parent.screen?.visibleFrame {
+        let anchor = visible.minY + rainHeight - 40
+        parent.setFrameOrigin(
+            NSPoint(x: parentFrame.minX, y: parentFrame.minY + anchor - sheet.frame.maxY))
+        sheetTabs.selectTabViewItem(at: 2)
+        let scroll = sheetTabs.selectedTabViewItem?.view as? NSScrollView
+        check(
+            sheet.frame.minY >= visible.minY - 1 && sheet.frame.maxY <= visible.maxY + 1
+                && scroll.map { $0.contentSize.height < ($0.documentView?.bounds.height ?? 0) }
+                    == true
+                && parent.attachedSheet === sheet,
+            "an attached sheet near the bottom of the display caps its page viewport")
+    }
     sheet.cancelOperation(nil)
     check(
         parent.attachedSheet == nil && result == .OK && updates.count == 4,
@@ -73,6 +105,8 @@ func replaceOptionsText(_ field: NSTextField, with text: String) -> Bool {
 /// Exercises the shared view and options controller through their hosting boundaries.
 func sharedSaverTests() {
     liveOptionsTests()
+    optionsNoticeLayoutTests()
+    narrowOptionsLayoutTests()
     glyphCacheTests()
     rainFontResetTests()
     rainGlyphOptionsTests()
@@ -164,8 +198,31 @@ func sharedSaverTests() {
         defaults.removePersistentDomain(forName: domain)
         defaults.synchronize()
     }
+    let unregistered = MatrixScreenSaverOptions.load(from: defaults)
+    check(
+        defaults.object(forKey: "CharacterWidth") == nil
+            && defaults.object(forKey: "CharacterHeight") == nil
+            && defaults.object(forKey: "RainFallSpeed") == nil
+            && unregistered.characterWidth == 11 && unregistered.characterHeight == 21
+            && unregistered.rendererConfiguration().rainFallSpeed == 1,
+        "missing character size and fall speed use 11×21 and 1 before registration")
     MatrixScreenSaverOptions.registerDefaults(in: defaults)
+    let registered = MatrixScreenSaverOptions.load(from: defaults)
+    check(
+        registered.characterWidth == 11 && registered.characterHeight == 21
+            && defaults.object(forKey: "RainFallSpeed") as? Double == 1,
+        "registered character size and fall speed default to 11×21 and 1")
+    defaults.set(0, forKey: "RainFallSpeed")
+    check(
+        MatrixScreenSaverOptions.load(from: defaults).rendererConfiguration().rainFallSpeed == 0.1,
+        "explicitly saved fall speed is clamped instead of treated as missing")
+    defaults.removeObject(forKey: "RainFallSpeed")
+    defaults.set(16, forKey: "CharacterWidth")
+    defaults.set(30, forKey: "CharacterHeight")
     var options = MatrixScreenSaverOptions.load(from: defaults)
+    check(
+        options.characterWidth == 16 && options.characterHeight == 30,
+        "an explicitly saved 16×30 character size is retained")
     check(
         !options.commandsShuffleSequence, "existing command playback defaults to unshuffled order")
     defaults.set(40, forKey: "CmdTypingSpeedFactor")
@@ -210,6 +267,7 @@ func sharedSaverTests() {
         "shuffled playback is mutually exclusive with the existing modes")
     let writesFromRadios = writes
     checkOptionsLayout(in: controller.configureSheet())
+    check(writes == writesFromRadios + 2, "tab selection does not apply or reload settings")
     check(
         buttons(in: controller.configureSheet().contentView!).first {
             $0.action == NSSelectorFromString("openRepository:")
@@ -275,10 +333,53 @@ func sharedSaverTests() {
         !window.isVisible && closeCount == 1 && writes == beforeClosing + 1
             && MatrixScreenSaverOptions.load(from: defaults).frameRate == 60,
         "OK closes and preserves the final edit without a duplicate write")
-    let reopened = MatrixScreenSaverOptionsSheetController { _ in }
-    reopened.prepare(using: MatrixScreenSaverOptions.load(from: defaults))
+    let reopened = MatrixScreenSaverOptionsSheetController { edited in
+        edited.save(to: defaults)
+        writes += 1
+    }
+    let beforeSpeed = MatrixScreenSaverOptions.load(from: defaults)
+    reopened.prepare(using: beforeSpeed)
     let savedFrameRate: NSTextField? = stored("frameRateField", in: reopened)
     check(savedFrameRate?.stringValue == "60", "reopening Options shows the live saved value")
+    let rainWindow = reopened.configureSheet()
+    rainWindow.makeKeyAndOrderFront(nil)
+    let rainTabs = descendants(of: rainWindow.contentView!).compactMap { $0 as? NSTabView }.first!
+    let rainTab = rainTabs.tabViewItems.first { $0.label == "Rain" }!
+    rainTabs.selectTabViewItem(rainTab)
+    let fallSpeed = descendants(of: rainTab.view!).compactMap { $0 as? NSTextField }.first {
+        $0.accessibilityLabel() == "Fall speed"
+    }
+    check(
+        fallSpeed?.stringValue == "1"
+            && fallSpeed?.accessibilityHelp() == "Speed of falling streams. 1 is normal speed.",
+        "Rain opens with the default fall speed and accessible help")
+    if let fallSpeed {
+        let beforeSpeedWrite = writes
+        check(replaceOptionsText(fallSpeed, with: "2,5"), "fall speed accepts native editing")
+        check(
+            eventually { writes == beforeSpeedWrite + 1 },
+            "a valid fall speed applies while the field is still being edited")
+        let adjusted = MatrixScreenSaverOptions.load(from: defaults)
+        check(
+            adjusted.rendererConfiguration().rainFallSpeed == 2.5
+                && !adjusted.requiresSceneRestart(comparedTo: beforeSpeed),
+            "live fall speed persists, reaches the renderer, and preserves the scene")
+        replaceOptionsText(fallSpeed, with: "4.1")
+        rainWindow.makeFirstResponder(nil)
+        check(
+            writes == beforeSpeedWrite + 1 && fallSpeed.stringValue == "2.5"
+                && fallSpeed.accessibilityHelp() == "Enter a fall speed from 0.1 to 4.",
+            "out-of-range fall speed restores the accepted value with inline help")
+    }
+    buttons(in: rainWindow.contentView!).first { $0.title == "Restore Defaults" }?.performClick(nil)
+    let restored = MatrixScreenSaverOptions.load(from: defaults)
+    let restoredSize: NSSlider? = stored("characterSizeSlider", in: reopened)
+    check(
+        restored.characterWidth == 11 && restored.characterHeight == 21
+            && restoredSize?.intValue == 3 && restored.rendererConfiguration().rainFallSpeed == 1
+            && fallSpeed?.stringValue == "1",
+        "Restore Defaults saves 11×21 and 1 and resets the existing controls")
+    rainWindow.orderOut(nil)
     options.frameRate = -10
     options.save(to: defaults)
     check(
@@ -613,11 +714,25 @@ private func rainGlyphOptionsTests() {
             "\(radio.title) preview uses its current rendering font")
     }
     window.contentView!.layoutSubtreeIfNeeded()
-    check(
-        preview != nil && preview!.maximumNumberOfLines == 3 && !(rainTab.view is NSScrollView)
-            && descendants(of: rainTab.view!).compactMap { $0 as? NSControl }.allSatisfy {
-                rainTab.view!.bounds.contains($0.convert($0.bounds, to: rainTab.view!))
-            }, "film glyph samples and all Rain settings fit without scrolling")
+    if let scroll = rainTab.view as? NSScrollView, let document = scroll.documentView {
+        let controls = descendants(of: document).compactMap { $0 as? NSControl }
+        check(
+            preview?.maximumNumberOfLines == 3 && !controls.isEmpty
+                && controls.allSatisfy {
+                    document.bounds.contains($0.convert($0.bounds, to: document))
+                },
+            "film glyph samples and all Rain settings fit inside the scrollable document")
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame,
+            visible.width >= 680, visible.height > 850
+        {
+            check(
+                abs(scroll.documentVisibleRect.height - document.bounds.height) <= 1,
+                "on a tall display the Rain viewport shows all film glyph settings without scrolling"
+            )
+        }
+    } else {
+        check(false, "Rain glyph settings have a dedicated scroll viewport")
+    }
     controller.prepare(using: options)
     radios.first { $0.title == "Classic" }?.performClick(nil)
     radios.first { $0.title == "Resurrections" }?.performClick(nil)
@@ -866,30 +981,17 @@ private func glyphCacheTests() {
     view.stopAnimation()
 }
 
-/// Checks every native tab at its laid-out size and leaves an edit on an inactive page for Apply.
+/// Checks the active document, native tabs and footer at each tab's fitting size.
 private func checkOptionsLayout(in window: NSWindow) {
     let content = window.contentView!
     content.layoutSubtreeIfNeeded()
-    let size = content.bounds.size
-    check(
-        size.width <= 720 && size.height <= 800,
-        "options fit all settings in a fixed desktop-sized window")
     guard let tabs = descendants(of: content).compactMap({ $0 as? NSTabView }).first else {
         check(false, "options organize settings into native tabs")
         return
     }
     check(
         tabs.tabViewItems.map(\.label) == ["General", "Intro scenes", "Rain"],
-        "command capture integrates into the current native tab structure")
-    let scroll = tabs.enclosingScrollView
-    check(
-        scroll.map { tabs.frame.width <= $0.contentSize.width } == true,
-        "the options viewport fits the full tab document width")
-    if let screen = window.screen ?? NSScreen.main, screen.visibleFrame.height >= 850 {
-        check(
-            scroll.map { tabs.frame.height <= $0.contentSize.height } == true,
-            "on a tall display the options viewport fits the full tab document without scrolling")
-    }
+        "options retain all three native tabs")
     let general = tabs.tabViewItems[0].view!
     let rain = tabs.tabViewItems[2].view!
     check(
@@ -902,38 +1004,40 @@ private func checkOptionsLayout(in window: NSWindow) {
             && descendants(of: rain).contains { $0.accessibilityLabel() == "Custom glyphs" },
         "rain owns its font and custom glyph controls")
     let ok = buttons(in: content).first { $0.title == "OK" }
-    check(
-        ok.map { content.bounds.contains($0.convert($0.bounds, to: content)) } == true
-            && window.defaultButtonCell === ok?.cell,
-        "OK fits in the dialog and uses the standard Return shortcut")
-    tabs.selectTabViewItem(at: 2)
-    content.layoutSubtreeIfNeeded()
     let reset = buttons(in: content).first { $0.title == "Restore Defaults" }
-    check(
-        reset != nil && reset?.superview === ok?.superview
-            && (reset?.frame.maxX ?? .infinity) <= (ok?.frame.minX ?? 0),
-        "Restore Defaults stays in the footer to the left of OK on every tab")
-    check(!window.styleMask.contains(.resizable), "options window has a fixed size")
+    check(window.defaultButtonCell === ok?.cell, "OK uses the standard Return shortcut")
+    check(!window.styleMask.contains(.resizable), "options size adjusts without manual resizing")
+    var windowHeights: [CGFloat] = []
+    var documentHeights: [CGFloat] = []
+    var viewportHeights: [CGFloat] = []
     for item in tabs.tabViewItems {
         tabs.selectTabViewItem(item)
         content.layoutSubtreeIfNeeded()
-        check(!(item.view is NSScrollView), "\(item.label) exposes all settings without scrolling")
-        let page = (item.view as? NSScrollView)?.documentView ?? item.view!
+        let scroll = item.view as? NSScrollView
+        let page = scroll?.documentView ?? item.view!
+        let stack = page.subviews.first as? NSStackView
         let controls = descendants(of: page).compactMap { $0 as? NSControl }
+        windowHeights.append(window.frame.height)
+        documentHeights.append(page.bounds.height)
+        viewportHeights.append(scroll?.contentSize.height ?? page.bounds.height)
+        check(
+            tabs.enclosingScrollView == nil && scroll?.frame == tabs.contentRect
+                && page.bounds.width >= tabs.contentRect.width - 1
+                && scroll?.hasHorizontalScroller
+                    == (page.bounds.width > tabs.contentRect.width + 0.5)
+                && scroll?.accessibilityLabel()?.contains(item.label) == true,
+            "\(item.label) keeps scrolling inside its labeled native viewport")
         check(
             !controls.isEmpty
                 && controls.allSatisfy { page.bounds.contains($0.convert($0.bounds, to: page)) },
-            "\(item.label) keeps every control and help label inside its page")
-        let sections = (page.subviews.first as? NSStackView)?.arrangedSubviews ?? []
-        let frames = sections.map { $0.convert($0.bounds, to: page) }
-        let topMargin =
-            page.isFlipped
-            ? (frames.map(\.minY).min() ?? 0) - page.bounds.minY
-            : page.bounds.maxY - (frames.map(\.maxY).max() ?? 0)
-        check(
-            (12...20).contains(topMargin), "\(item.label) starts with a consistent small top margin"
-        )
-        if let stack = page.subviews.first as? NSStackView {
+            "\(item.label) keeps every control and help label inside its document")
+        if let stack {
+            let stackFrame = stack.convert(stack.bounds, to: page)
+            let top = page.isFlipped ? stackFrame.minY : page.bounds.maxY - stackFrame.maxY
+            let bottom = page.isFlipped ? page.bounds.maxY - stackFrame.maxY : stackFrame.minY
+            check(
+                abs(top - 16) <= 1 && abs(bottom - 16) <= 1,
+                "\(item.label) document fits its content with consistent top and bottom padding")
             let sections = stack.arrangedSubviews
             check(
                 zip(sections, sections.dropFirst()).allSatisfy {
@@ -942,22 +1046,253 @@ private func checkOptionsLayout(in window: NSWindow) {
                 },
                 "\(item.label) sections do not overlap")
         }
-        if let forever = controls.compactMap({ $0 as? NSButton }).first(where: {
-            $0.title == "Run forever"
-        }),
-            let seconds = controls.compactMap({ $0 as? NSTextField }).first(where: {
-                $0.accessibilityLabel() == "Rain duration in seconds"
-            })
-        {
-            forever.performClick(nil)
-            check(seconds.isEnabled, "rain duration becomes editable when Run forever is off")
-            forever.performClick(nil)
-            check(!seconds.isEnabled, "rain duration is disabled again when Run forever is on")
+        if let scroll {
+            let viewport = scroll.documentVisibleRect
+            check(
+                (page.isFlipped ? abs(viewport.minY) : abs(page.bounds.maxY - viewport.maxY)) <= 1
+                    && viewport.height <= page.bounds.height + 1,
+                "\(item.label) starts at the top with a viewport no taller than its document")
         }
         check(
-            content.bounds.size == size, "switching to \(item.label) keeps the window size stable")
+            [ok, reset].allSatisfy { button in
+                button.map {
+                    $0.enclosingScrollView == nil
+                        && content.bounds.contains($0.convert($0.bounds, to: content))
+                } == true
+            } && reset?.superview === ok?.superview
+                && (reset?.frame.maxX ?? .infinity) <= (ok?.frame.minX ?? 0),
+            "\(item.label) keeps Restore Defaults and OK visible below the tabs")
+    }
+    let screen = window.screen ?? NSScreen.main
+    let fixedHeight = windowHeights[0] - viewportHeights[0]
+    if let screen, screen.visibleFrame.height >= (documentHeights.max() ?? 0) + fixedHeight {
+        check(
+            windowHeights[2] > windowHeights[0] && windowHeights[1] > windowHeights[0]
+                && abs(
+                    (windowHeights[2] - windowHeights[0])
+                        - (documentHeights[2] - documentHeights[0])) <= 2,
+            "General is shorter than Intro scenes and Rain; height follows the active content")
+    }
+    if let screen {
+        check(
+            abs(tabs.frame.width - min(640, screen.visibleFrame.width - 40)) <= 1
+                && (windowHeights.max() ?? .infinity) <= screen.visibleFrame.height + 1,
+            "the dialog retains the 640-point tab width where it fits and stays within the display")
+    }
+    if let forever = buttons(in: rain).first(where: { $0.title == "Run forever" }),
+        let seconds = descendants(of: rain).compactMap({ $0 as? NSTextField }).first(where: {
+            $0.accessibilityLabel() == "Rain duration in seconds"
+        })
+    {
+        forever.performClick(nil)
+        check(seconds.isEnabled, "rain duration becomes editable when Run forever is off")
+        forever.performClick(nil)
+        check(!seconds.isEnabled, "rain duration is disabled again when Run forever is on")
     }
     tabs.selectTabViewItem(at: 0)
+}
+
+/// Forces overflow with a wrapping wallpaper notice on the current display and checks recovery.
+private func optionsNoticeLayoutTests() {
+    var updates: [MatrixScreenSaverOptions] = []
+    let controller = MatrixScreenSaverOptionsSheetController { updates.append($0) }
+    controller.onScreenSaverAction = {}
+    controller.prepare(using: MatrixScreenSaverOptions())
+    let window = controller.configureSheet()
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    defer { window.close() }
+    guard let screen = window.screen ?? NSScreen.main, let content = window.contentView,
+        let tabs = descendants(of: content).compactMap({ $0 as? NSTabView }).first,
+        let notice: NSTextField = stored("installationMessage", in: controller),
+        let speed: NSTextField = stored("rainFallSpeedField", in: controller)
+    else {
+        check(false, "wallpaper options show native tabs and the installation notice")
+        return
+    }
+    tabs.selectTabViewItem(at: 2)
+    let compactHeight = window.frame.height
+    check(
+        replaceOptionsText(speed, with: "2,5"), "Rain starts editing before the banner is resized")
+    let editor = speed.currentEditor() as? NSTextView
+    let selection = NSRange(location: 1, length: 1)
+    editor?.setSelectedRange(selection)
+    controller.updateScreenSaverNotice(
+        message: "Screen saver isn’t installed.", actionTitle: "Install Screen Saver",
+        isEnabled: true)
+    let viewport = tabs.selectedTabViewItem?.view as? NSScrollView
+    let shortHeight = window.frame.height
+    let shortNoticeHeight = notice.frame.height
+    let shortViewportHeight = viewport?.contentSize.height ?? 0
+    let extraLines = max(6, Int((screen.visibleFrame.height - shortHeight) / 17) + 8)
+    let longNotice = Array(repeating: "Screen saver isn’t installed.", count: extraLines)
+        .joined(separator: "\n")
+    controller.updateScreenSaverNotice(
+        message: longNotice, actionTitle: "Install Screen Saver", isEnabled: true)
+    let longHeight = window.frame.height
+    check(
+        shortHeight >= compactHeight && notice.frame.height > shortNoticeHeight
+            && (longHeight > shortHeight
+                || (viewport?.contentSize.height ?? 0) < shortViewportHeight)
+            && screen.visibleFrame.insetBy(dx: -1, dy: -1).contains(window.frame),
+        "a still-visible wrapping notice refits the window within the display")
+    check(
+        editor != nil && speed.currentEditor() === editor && editor?.string == "2,5"
+            && editor?.selectedRange() == selection && updates.isEmpty,
+        "refitting the notice preserves the active field editor, draft, and selection")
+    tabs.selectTabViewItem(at: 1)
+    tabs.selectTabViewItem(at: 2)
+    check(
+        speed.stringValue == "2.5" && updates.map(\.rainFallSpeed) == [2.5],
+        "leaving Rain commits the preserved draft exactly once")
+    if let viewport, let document = viewport.documentView {
+        let ok = buttons(in: content).first { $0.title == "OK" }
+        let restore = buttons(in: content).first { $0.title == "Restore Defaults" }
+        check(
+            viewport.contentSize.height < document.bounds.height && tabs.enclosingScrollView == nil,
+            "the capped window scrolls the complete Rain page beneath the native tab strip")
+        let bottom = NSPoint(
+            x: 0, y: document.isFlipped ? document.bounds.maxY : document.bounds.minY)
+        viewport.contentView.scroll(to: document.convert(bottom, to: viewport.contentView))
+        viewport.reflectScrolledClipView(viewport.contentView)
+        let visible = viewport.documentVisibleRect
+        check(
+            (document.isFlipped ? abs(visible.maxY - document.bounds.maxY) : abs(visible.minY)) <= 1
+                && [ok, restore].allSatisfy { button in
+                    button.map {
+                        $0.enclosingScrollView == nil
+                            && content.bounds.contains($0.convert($0.bounds, to: content))
+                    } == true
+                },
+            "the bottom of Rain and the fixed footer are reachable at the same time")
+        controller.updateScreenSaverNotice(
+            message: longNotice + "\nOpen System Settings to finish.",
+            actionTitle: "Install Screen Saver", isEnabled: true)
+        let refitted = viewport.documentVisibleRect
+        check(
+            (document.isFlipped
+                ? abs(visible.minY - refitted.minY) : abs(visible.maxY - refitted.maxY))
+                <= 1,
+            "refitting a scrolled tab preserves its distance from the top")
+        tabs.selectTabViewItem(at: 1)
+        tabs.selectTabViewItem(at: 2)
+        let top = viewport.documentVisibleRect
+        check(
+            (document.isFlipped ? abs(top.minY) : abs(top.maxY - document.bounds.maxY)) <= 1
+                && updates.count == 1,
+            "switching back to Rain aligns the viewport to the top without applying settings")
+    } else {
+        check(false, "Rain has a page-only scroll viewport in a screen-capped window")
+    }
+    controller.updateScreenSaverNotice(message: nil, actionTitle: "", isEnabled: false)
+    check(
+        window.frame.height == compactHeight && updates.count == 1,
+        "hiding the installation notice restores the selected page’s fitting height")
+}
+
+extension NSScreen {
+    /// Supplies a narrow work area while the synchronous options fixture has this method installed.
+    @objc fileprivate func narrowOptionsTestVisibleFrame() -> NSRect {
+        let actual = narrowOptionsTestVisibleFrame()
+        return NSRect(x: actual.midX - 200, y: actual.midY - 270, width: 400, height: 540)
+    }
+}
+
+/// Scrolls each native page in a 400-point work area and checks control and footer reachability.
+private func narrowOptionsLayoutTests() {
+    let screen = NSScreen.self
+    guard
+        let visibleFrame = class_getInstanceMethod(
+            screen, #selector(getter: NSScreen.visibleFrame)),
+        let narrowFrame = class_getInstanceMethod(
+            screen, #selector(NSScreen.narrowOptionsTestVisibleFrame))
+    else {
+        check(false, "the narrow options fixture can simulate a 400-point display")
+        return
+    }
+    method_exchangeImplementations(visibleFrame, narrowFrame)
+    defer { method_exchangeImplementations(visibleFrame, narrowFrame) }
+
+    let controller = MatrixScreenSaverOptionsSheetController { _ in
+        check(false, "scrolling the narrow options dialog does not apply settings")
+    }
+    controller.prepare(using: MatrixScreenSaverOptions())
+    let window = controller.configureSheet()
+    window.makeKeyAndOrderFront(nil)
+    defer { window.close() }
+    guard let content = window.contentView,
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame,
+        let tabs = descendants(of: content).compactMap({ $0 as? NSTabView }).first
+    else {
+        check(false, "the narrow options window contains native tabs")
+        return
+    }
+    for item in tabs.tabViewItems {
+        tabs.selectTabViewItem(item)
+        guard let scroll = item.view as? NSScrollView, let document = scroll.documentView else {
+            check(false, "\(item.label) has a page viewport in the narrow options window")
+            continue
+        }
+        let controls = descendants(of: document).compactMap { $0 as? NSControl }
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
+        let allReachable =
+            !controls.isEmpty
+            && controls.allSatisfy { control in
+                let bounds = control.bounds
+                guard !bounds.isEmpty else { return false }
+                // Opposite corners may be visible at different positions for full-width help labels.
+                let corners = [bounds.origin, NSPoint(x: bounds.maxX, y: bounds.maxY)]
+                return corners.allSatisfy { corner in
+                    var target = control.convert(corner, to: scroll.contentView)
+                    target.x -= scroll.contentSize.width / 2
+                    target.y -= scroll.contentSize.height / 2
+                    scroll.contentView.scroll(to: target)
+                    let visibleControl = control.visibleRect
+                    return !visibleControl.isEmpty
+                        && visibleControl.insetBy(dx: -1, dy: -1).contains(corner)
+                }
+            }
+        check(allReachable, "scrolling brings every \(item.label) control into view at 400 points")
+        let footer = buttons(in: content).filter { ["Restore Defaults", "OK"].contains($0.title) }
+        check(
+            visible.width == 400 && visible.insetBy(dx: -1, dy: -1).contains(window.frame)
+                && tabs.enclosingScrollView == nil && footer.count == 2
+                && footer.allSatisfy { button in
+                    button.enclosingScrollView == nil
+                        && content.bounds.contains(button.convert(button.bounds, to: content))
+                },
+            "\(item.label) leaves native tabs and the footer on the 400-point display")
+        if item.label == "Rain" {
+            let requiredControls = [
+                "Font", "Reset font to default", "Custom glyphs", "Reset custom glyphs",
+            ]
+            check(
+                requiredControls.allSatisfy { label in
+                    controls.contains { $0.accessibilityLabel() == label }
+                },
+                "Rain retains both complete fixed-width rows on the narrow display")
+            let rightToLeft = document.userInterfaceLayoutDirection == .rightToLeft
+            let trailingX = rightToLeft ? document.bounds.minX : document.bounds.maxX
+            scroll.contentView.scroll(
+                to: document.convert(
+                    NSPoint(x: trailingX, y: document.bounds.minY), to: scroll.contentView))
+            let offset = scroll.documentVisibleRect.minX
+            NotificationCenter.default.post(
+                name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+            check(
+                scroll.hasHorizontalScroller && abs(scroll.documentVisibleRect.minX - offset) <= 1,
+                "refitting narrow Rain preserves its horizontal scroll position")
+            tabs.selectTabViewItem(at: 0)
+            tabs.selectTabViewItem(item)
+            let visible = scroll.documentVisibleRect
+            let leadingOffset =
+                rightToLeft
+                ? document.bounds.maxX - visible.maxX : visible.minX - document.bounds.minX
+            check(
+                abs(visible.minX - offset) > 1 && abs(leadingOffset) <= 1,
+                "switching back to Rain resets horizontal scrolling to the leading edge")
+        }
+    }
 }
 
 /// Exercises scene ownership and actions without reaching into controller storage.

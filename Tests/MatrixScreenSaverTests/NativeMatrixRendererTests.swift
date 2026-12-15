@@ -4,6 +4,7 @@ import Foundation
 func nativeMatrixRendererTests() {
     rainFontTests()
     rainGlyphPresetTests()
+    rainFallSpeedTests()
 
     commandCaptureLifecycleTests()
     customTraceHandoffTests()
@@ -354,6 +355,119 @@ private func rainGlyphPresetTests() {
     ok(
         renderer.activeRainFonts == ["Menlo"] && renderer.rainSourceByScalar == customSources,
         "Rain presets: Custom restores the selected font with the same custom characters")
+}
+
+/// Measures seeded rain streams through the rendered grid.
+private func rainFallSpeedTests() {
+    var configuration = NativeMatrixRenderer.Configuration()
+    ok(configuration.rainFallSpeed == 1, "Rain fall speed: defaults to 1×")
+    let sanitizedSpeeds = [-1.0, 0.05, 0.1, 1.5, 4, 5, .nan, .infinity, -.infinity].map { speed in
+        var candidate = configuration
+        candidate.rainFallSpeed = speed
+        return candidate.sanitized().rainFallSpeed
+    }
+    ok(
+        sanitizedSpeeds == [0.1, 0.1, 0.1, 1.5, 4, 4, 1, 1, 1],
+        "Rain fall speed: clamps finite values and defaults nonfinite values")
+
+    configuration.neoMessageSceneEnabled = false
+    configuration.numberSceneEnabled = false
+    configuration.twinkleEnabled = false
+    configuration.diffuseEnabled = false
+    configuration.errorRate = 0
+    configuration.rainDensity = MatrixRendererLimits.minimumRainDensity
+    let rows = 8
+
+    func makeRenderer(speed: Double, columns: Int = 1) -> NativeMatrixRenderer {
+        var settings = configuration
+        settings.rainFallSpeed = speed
+        let renderer = NativeMatrixRenderer()
+        renderer.overrideSceneContentStartTime = 1000  // Selects a legacy two-step interval at 25 FPS.
+        renderer.updateConfiguration(settings)
+        renderer.resize(to: TerminalSize(columns: columns, rows: rows))
+        renderer.start()
+        return renderer
+    }
+
+    func cells(_ renderer: NativeMatrixRenderer) -> [NativeMatrixRenderer.RenderCell] {
+        (0..<rows).map { renderer[$0, 0] }
+    }
+
+    func visibleRows(_ renderer: NativeMatrixRenderer) -> [Int] {
+        (0..<rows).filter { renderer[$0, 0].hasForeground }
+    }
+
+    func advanceTwoSteps(_ renderer: NativeMatrixRenderer) {
+        renderer.shiftTimeline(by: -1)  // The simulation catch-up cap gives exactly two steps.
+        renderer.advance()
+    }
+
+    let normal = makeRenderer(speed: 1)
+    let fast = makeRenderer(speed: 4)
+    let slow = makeRenderer(speed: 0.5)
+    let renderers = [normal, fast, slow]
+    ok(
+        renderers.allSatisfy { visibleRows($0) == [0] && cells($0) == cells(normal) },
+        "Rain fall speed: new streams immediately stamp the same first cell at each speed")
+    for _ in 0..<2 {
+        renderers.forEach(advanceTwoSteps)
+    }
+    ok(
+        visibleRows(normal) == [0, 1, 2] && visibleRows(slow) == [0, 1]
+            && visibleRows(fast) == Array(0..<rows),
+        "Rain fall speed: fast and slow streams stamp consecutive rows at different speeds")
+
+    let live = makeRenderer(speed: 0.5)
+    advanceTwoSteps(live)
+    let before = cells(live)
+    configuration.rainFallSpeed = 2.5
+    live.updateConfiguration(configuration)
+    ok(
+        visibleRows(live) == [0] && cells(live) == before && !live.consumeRestartRequest(),
+        "Rain fall speed: live changes preserve existing cells without restarting")
+    advanceTwoSteps(live)
+    ok(
+        visibleRows(live) == [0, 1, 2, 3] && live[0, 0].scalar == before[0].scalar,
+        "Rain fall speed: active streams use the new speed on the next step and retain progress")
+
+    configuration.frameRate = 12.5  // The seeded stream has a one-step interval at this rate.
+    let minimum = makeRenderer(speed: 0.1)
+    for _ in 0..<4 {
+        advanceTwoSteps(minimum)
+    }
+    let beforeBoundary = visibleRows(minimum)
+    advanceTwoSteps(minimum)
+    ok(
+        beforeBoundary == [0] && visibleRows(minimum) == [0, 1],
+        "Rain fall speed: at 0.1× a one-step stream stamps again after ten steps")
+
+    configuration.frameRate = 60
+    configuration.rainDensity = 4
+    configuration.characters = "ABCDE"
+    let columns = 12
+    let normalAt60FPS = makeRenderer(speed: 1, columns: columns)
+    for _ in 0..<24 {
+        advanceTwoSteps(normalAt60FPS)
+    }
+    let grid = (0..<rows).map { row in
+        let glyphs = (0..<columns).map { column in
+            let cell = normalAt60FPS[row, column]
+            return cell.hasForeground ? cell.scalar : "."
+        }
+        return String(String.UnicodeScalarView(glyphs))
+    }.joined(separator: "\n")
+    // Captured from af1115a1 after 48 steps (seven spawned streams). Dots mark empty cells.
+    let legacyGrid = """
+        EDA.....EEC.
+        E.D.....AEB.
+        D.E.....D...
+        ........A...
+        ........E...
+        ........C...
+        ........C...
+        ........A...
+        """
+    ok(grid == legacyGrid, "Rain fall speed: 1× preserves the legacy 60 FPS glyph grid")
 }
 
 /// Checks idle intro frames and cursor-only updates through the host's dirty-row contract.
