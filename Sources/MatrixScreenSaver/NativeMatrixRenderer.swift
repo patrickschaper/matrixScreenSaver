@@ -4,28 +4,28 @@ import Foundation
 
 /// Rain repertoires; film presets pair their original artwork with the matching bundled font.
 enum RainGlyphSet: String, CaseIterable {
-    /// Existing built-in or user-customized rain.
-    case `default`
-    /// Original trilogy glyph artwork.
-    case classic
     /// Expanded Matrix Resurrections glyph artwork.
     case resurrections
+    /// Original trilogy glyph artwork.
+    case classic
+    /// Existing configurable rain, stored under its original preference value.
+    case custom = "default"
 
     /// Display label in the Rain options radio group.
     var title: String {
         switch self {
-        case .default: return "Default"
-        case .classic: return "Classic"
         case .resurrections: return "Resurrections"
+        case .classic: return "Classic"
+        case .custom: return "Custom"
         }
     }
 
     /// Bundled font resource name, also used as the rain cache's font identity.
     var fontName: String? {
         switch self {
-        case .default: return nil
-        case .classic: return "Matrix-Code"
         case .resurrections: return "Matrix-Resurrected"
+        case .classic: return "Matrix-Code"
+        case .custom: return nil
         }
     }
 
@@ -33,12 +33,12 @@ enum RainGlyphSet: String, CaseIterable {
     /// Mapping provenance is recorded in Resources/Fonts/README.md; glyph order.txt is only approximate.
     var scalars: [UnicodeScalar]? {
         switch self {
-        case .default: return nil
+        case .resurrections:
+            return (0xE900...0xE986).compactMap(UnicodeScalar.init)
         case .classic:
             return Array(
                 "ホア3ウ セ¦:\"\u{E937}ミラリ╌ツテニハソ▪ー<>0|+*コシマムメモエヤキオカ7ケサスz152ヨタワ4ネヌナ98ヒ0".unicodeScalars)
-        case .resurrections:
-            return (0xE900...0xE986).compactMap(UnicodeScalar.init)
+        case .custom: return nil
         }
     }
 
@@ -76,6 +76,8 @@ final class NativeMatrixRenderer {
         var twinkleEnabled = true
         var diffuseEnabled = true
         var rainDensity = 1.0
+        /// Live movement multiplier for falling rain streams.
+        var rainFallSpeed = MatrixRendererLimits.defaultRainFallSpeed
         var rainRunForever = true
         var rainDurationSeconds = 300
         var frameRate = 25.0
@@ -83,8 +85,8 @@ final class NativeMatrixRenderer {
         var characters = ""
         /// Installed font families used for the rain glyphs. Empty keeps the built-in glyphs and system font.
         var rainFonts: [String] = []
-        /// Film presets override rendering without discarding the user's custom fonts or characters.
-        var rainGlyphSet: RainGlyphSet = .default
+        /// Selects the base repertoire and any matching film font.
+        var rainGlyphSet: RainGlyphSet = .custom
         var neoMessageName = ""
         var neoMessageLines: [String] = []
         /// When true the 10-second multi-screen sync delay is skipped so scenes
@@ -111,6 +113,7 @@ final class NativeMatrixRenderer {
                 twinkleEnabled: twinkleEnabled,
                 diffuseEnabled: diffuseEnabled,
                 rainDensity: max(rainDensity, MatrixRendererLimits.minimumRainDensity),
+                rainFallSpeed: MatrixRendererLimits.sanitizedRainFallSpeed(rainFallSpeed),
                 rainRunForever: rainRunForever,
                 rainDurationSeconds: max(rainDurationSeconds, 1),
                 frameRate: min(
@@ -178,8 +181,10 @@ final class NativeMatrixRenderer {
     private struct RainThread {
         var x: Int
         var y: Int
-        var age: Int
-        var speed: Int
+        /// Accrued movement in legacy simulation steps, seeded with one interval for the first row.
+        var movementBudget: Double
+        /// The rounded, frame-rate-adjusted number of legacy steps required per row.
+        let stepInterval: Double
         var power: Double
         var decay: Int
     }
@@ -192,6 +197,9 @@ final class NativeMatrixRenderer {
     }
 
     private struct Layer {
+        /// Allows for roundoff from repeated fractional movement increments.
+        private static let movementTolerance = 1e-9
+
         var columns = 0
         var rows = 0
         var content: [LayerCell] = []
@@ -221,8 +229,12 @@ final class NativeMatrixRenderer {
             threads.append(thread)
         }
 
-        /// Advances each rain thread and stamps newly spawned glyphs into the layer.
-        mutating func stepThreads(now: Int, glyphProvider: () -> UnicodeScalar) {
+        /// Advances each rain thread and stamps glyphs into every row it reaches.
+        /// - Parameters:
+        ///   - now: Simulation step used as the new glyphs' birth time.
+        ///   - fallSpeed: Movement to accrue for each existing thread this step.
+        ///   - glyphProvider: Supplies a glyph for each stamped cell.
+        mutating func stepThreads(now: Int, fallSpeed: Double, glyphProvider: () -> UnicodeScalar) {
             var writeIndex = 0
             var readIndex = 0
             while readIndex < threads.count {
@@ -239,9 +251,15 @@ final class NativeMatrixRenderer {
 
             var index = 0
             while index < threads.count {
-                if threads[index].age % threads[index].speed == 0 {
-                    let x = threads[index].x % columns
-                    let y = threads[index].y % rows
+                if threads[index].y > 0 {
+                    threads[index].movementBudget += fallSpeed
+                }
+                let stepInterval = threads[index].stepInterval
+                while threads[index].y < rows
+                    && threads[index].movementBudget + Self.movementTolerance >= stepInterval
+                {
+                    let x = threads[index].x
+                    let y = threads[index].y
                     var cell = self[y, x]
                     cell.birth = now
                     cell.power = threads[index].power
@@ -249,9 +267,10 @@ final class NativeMatrixRenderer {
                     cell.flags = 0
                     cell.scalar = glyphProvider()
                     self[y, x] = cell
+                    threads[index].movementBudget =
+                        max(0, threads[index].movementBudget - stepInterval)
                     threads[index].y += 1
                 }
-                threads[index].age += 1
                 index += 1
             }
         }
@@ -298,6 +317,8 @@ final class NativeMatrixRenderer {
     private static let numberIntroTypingInterval: TimeInterval = 1.0 / 40.0
     private static let numberIntroBlackoutInterval: TimeInterval = 1.0
     private static let numberIntroBlackoutRounds = 10
+    private static let numberIntroRowBlinkInterval: TimeInterval = 0.2
+    private static let numberIntroRowBlinkCount = 3
     private static let numberIntroMargin = 2
     private static let maxBufferedSimulationSteps = 2.0
     private static let maxSimulationStepsPerTick = 2
@@ -365,21 +386,20 @@ final class NativeMatrixRenderer {
     /// Builds the glyph tables for the selected rain fonts, skipping fonts that are not installed.
     /// - Parameters:
     ///   - fonts: Selected families, with duplicates ignored and at most eight used.
-    ///   - characters: Optional custom character restriction applied before sampling.
-    ///   - glyphSet: Film presets supply their complete repertoire instead of sampling the font.
+    ///   - characters: Optional repertoire for the Custom preset.
+    ///   - glyphSet: Film presets supply their bundled repertoire regardless of custom characters.
     /// - Returns: Disjoint private-use keys for every font, including shared characters.
     static func makeRainTables(
-        fonts: [String], characters: String = "", glyphSet: RainGlyphSet = .default
+        fonts: [String], characters: String = "", glyphSet: RainGlyphSet = .custom
     ) -> RainFontTables {
         var tables = RainFontTables()
         var seen = Set<String>()
         let names = fonts.filter { seen.insert($0).inserted }.prefix(8)
+        let presetScalars = glyphSet.scalars
         for (fontIndex, name) in names.enumerated() {
             var pool = [UnicodeScalar]()
-            for (index, source)
-                in (glyphSet.scalars ?? glyphEntries(forFont: name, characters: characters))
-                .enumerated()
-            {
+            let sources = presetScalars ?? glyphEntries(forFont: name, characters: characters)
+            for (index, source) in sources.enumerated() {
                 // Each font owns separate keys so shared glyphs cannot steal another font's weight.
                 let key = UnicodeScalar(
                     0xF0000 + fontIndex * RainFontTables.maximumGlyphsPerFont + index)!
@@ -490,8 +510,10 @@ final class NativeMatrixRenderer {
     private var neoSceneDoneRequested = false
     private var cmdSceneDoneRequested = false
     private var numberSceneDoneRequested = false
-    private enum NumberIntroPhase {
+    private enum NumberIntroPhase: Equatable {
         case cursorBlink, typingFirstLine, pauseAfterFirst, secondLine, pauseAfterSecond, rain
+        case blinkCompletedRow(start: TimeInterval)
+        case done
     }
 
     private struct NumberIntroSchedule {
@@ -820,15 +842,16 @@ final class NativeMatrixRenderer {
         now += 1
 
         // Lines continue falling and stamping regardless; only spawning is gated
-        layers[0].stepThreads(now: now, glyphProvider: randomGlyph)
+        let fallSpeed = configuration.rainFallSpeed
+        layers[0].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[0].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
-        layers[1].stepThreads(now: now, glyphProvider: randomGlyph)
+        layers[1].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[1].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
-        layers[2].stepThreads(now: now, glyphProvider: randomGlyph)
+        layers[2].stepThreads(now: now, fallSpeed: fallSpeed, glyphProvider: randomGlyph)
         layers[2].resolveLevels(
             now: now, errorRateModulo: errorRateModulo, glyphProvider: randomGlyph)
 
@@ -957,6 +980,8 @@ final class NativeMatrixRenderer {
             case .secondLine: commitSecondLine()
             case .pauseAfterSecond: stepPauseAfterSecond(sceneTime: sceneTime)
             case .rain: stepNumberRain(sceneTime: sceneTime)
+            case .blinkCompletedRow(let start): stepCompletedRowBlink(elapsed: sceneTime - start)
+            case .done: return
             }
             if numberIntroPhase == previousPhase { break }
         }
@@ -1024,17 +1049,17 @@ final class NativeMatrixRenderer {
     }
 
     private func stepNumberRain(sceneTime: TimeInterval) {
-        while activeScene == .numberIntro && !numberSceneDoneRequested {
+        while numberIntroBlackoutCount < numberIntroSchedule.blackoutRounds.count {
             let expectedSceneTime =
                 numberIntroSchedule.rainStart
                 + Double(numberIntroBlackoutCount) * Self.numberIntroBlackoutInterval
-            if sceneTime >= expectedSceneTime {
-                blackoutColumns()
-            } else {
-                break
-            }
+            guard sceneTime >= expectedSceneTime else { break }
+            blackoutColumns()
         }
-        guard activeScene == .numberIntro && !numberSceneDoneRequested else { return }
+        if numberIntroBlackoutCount == numberIntroSchedule.blackoutRounds.count {
+            numberIntroPhase = .blinkCompletedRow(start: sceneTime)
+            return
+        }
         let expectedFrame = Int(
             max(0, sceneTime - numberIntroSchedule.rainStart) * Self.referenceFrameRate)
         // Higher host FPS must not accelerate whole-row scrolling or repeat unchanged frames.
@@ -1042,6 +1067,32 @@ final class NativeMatrixRenderer {
             scrollNumberRain()
             numberIntroRainFrame += 1
             self.now += 1
+        }
+    }
+
+    /// Blinks the completed trace row before handing off to continuous rain.
+    private func stepCompletedRowBlink(elapsed: TimeInterval) {
+        let halfPeriod = Int(elapsed / Self.numberIntroRowBlinkInterval)
+        let digitCount = numberIntroBlackedColumns.count
+        let finished = halfPeriod >= Self.numberIntroRowBlinkCount * 2 || digitCount == 0
+        let visible = !finished && halfPeriod.isMultiple(of: 2)
+        let row = Self.numberIntroMargin
+        if digitCount > 0, visible != (visibleCountByRow[row] > 0) {
+            // Change only the intensity so every visible pulse uses the original digits.
+            let level = visible ? max(levelColors.count / 2, 1) : 0
+            for column in row..<(columns - row) {
+                renderCells[row * columns + column].foregroundLevel = level
+            }
+            visibleCountByRow[row] = visible ? digitCount : 0
+            markRowDirty(row)
+        }
+
+        guard finished else { return }
+        numberIntroPhase = .done
+        if configuration.skipSyncDelay {
+            beginRainScene()
+        } else {
+            numberSceneDoneRequested = true
         }
     }
 
@@ -1139,23 +1190,20 @@ final class NativeMatrixRenderer {
                 foregroundLevel: numberRainLevel(levelCount: levelCount),
                 backgroundLevel: 0, bold: false)
         }
-        visibleCountByRow[rowStart] = colEnd - colStart
+        visibleCountByRow[rowStart] = colEnd - colStart - numberIntroBlackedColumns.count
         markRowDirty(rowStart)
     }
 
     /// Blacks out ~10 % of content columns: clears rows m+1..rowEnd, shows indicator at row m.
     private func blackoutColumns() {
-        let m = Self.numberIntroMargin
-        guard rows > m * 2 + 1, columns > m * 2 else { return }
-        guard numberIntroBlackoutCount < numberIntroSchedule.blackoutRounds.count else { return }
         let chosen = numberIntroSchedule.blackoutRounds[numberIntroBlackoutCount]
-        let colStart = m
-        let colEnd = columns - m
+        numberIntroBlackoutCount += 1
+        let m = Self.numberIntroMargin
+        guard rows > m * 2 + 1, columns > m * 2, !chosen.isEmpty else { return }
         let rowStart = m + 1
         let rowEnd = rows - m
-        if !chosen.isEmpty {
-            for row in m..<rowEnd { markRowDirty(row) }
-        }
+        for row in m..<rowEnd { markRowDirty(row) }
+        for row in rowStart..<rowEnd { visibleCountByRow[row] -= chosen.count }
         for col in chosen {
             for row in rowStart..<rowEnd { renderCells[row * columns + col] = Self.blankRenderCell }
             renderCells[m * columns + col] = RenderCell(
@@ -1164,18 +1212,7 @@ final class NativeMatrixRenderer {
                 backgroundLevel: 0, bold: false)
             numberIntroBlackedColumns.insert(col)
         }
-        visibleCountByRow[m] =
-            (colStart..<colEnd).filter { numberIntroBlackedColumns.contains($0) }.count
-        numberIntroBlackoutCount += 1
-        if numberIntroBlackoutCount >= numberIntroSchedule.blackoutRounds.count {
-            if configuration.skipSyncDelay {
-                // Preview context: self-transition immediately
-                beginRainScene()
-            } else {
-                // Engine context: signal completion and let View coordinate barrier
-                numberSceneDoneRequested = true
-            }
-        }
+        visibleCountByRow[m] = numberIntroBlackedColumns.count
     }
 
     /// Returns a random palette level with power clamped to 0.2–0.6.
@@ -1444,12 +1481,12 @@ final class NativeMatrixRenderer {
     /// Spawns a new falling thread on one of the renderer layers.
     private func addRandomThread() {
         let baseSpeed = Self.baseSpeedTable.randomElement(using: &rainRNG) ?? 6
-        let stepInterval = max(1, Int((Double(baseSpeed) * frameRateScale).rounded()))
+        let stepInterval = max(1, (Double(baseSpeed) * frameRateScale).rounded())
         let thread = RainThread(
             x: Int.random(in: 0..<columns, using: &rainRNG),
             y: 0,
-            age: 0,
-            speed: stepInterval,
+            movementBudget: stepInterval,
+            stepInterval: stepInterval,
             power: 2.0 / Double(baseSpeed),
             decay: decay
         )
