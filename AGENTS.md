@@ -63,10 +63,10 @@ This repository is hosted on GitHub. When relevant, assume GitHub-native feature
 
 ### CI — `.github/workflows/`
 
-| Workflow      | Trigger                                                                  | Purpose                                                                               |
-| ------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `tests.yml`   | Push to `development`/`feat/**`/`fix/**`; PRs to `development` or `main` | Runs `./tests.sh` on `macos-latest`                                                   |
-| `release.yml` | `workflow_dispatch` on `main`; push to `main` when `VERSION` changes     | Bumps version, updates changelog, opens release PR; on merge publishes GitHub Release |
+| Workflow      | Trigger                                                              | Purpose                                                                               |
+| ------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `tests.yml`   | Push to `development`; PRs to `development` or `main`                | Runs `./tests.sh` on `macos-latest`                                                   |
+| `release.yml` | `workflow_dispatch` on `main`; push to `main` when `VERSION` changes | Bumps version, updates changelog, opens release PR; on merge publishes GitHub Release |
 
 ### Resources
 
