@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+
+## [0.8.0] - 2026-12-16
+
+### Features
+
+- Apply settings live in the screen saver and wallpaper, with an adjustable rain fall speed (#162).
+- Refresh the default settings and trace animation while preserving saved preferences (#162).
+
+### Performance
+
+- Use Metal for dense Matrix rain and skip hidden background drawing in both the screen saver and wallpaper (#160).
+
 ## [0.7.0] - 2026-11-17
 
 ### Features
